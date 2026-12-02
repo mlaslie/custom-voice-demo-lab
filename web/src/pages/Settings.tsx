@@ -1,32 +1,11 @@
 import { FolderOpen, Save } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { api, type Settings } from "../api";
-import { PacingControl } from "../components/PacingControl";
 import { Alert, Button, Field } from "../components/ui";
-
-const STYLE_CHIPS = [
-  {
-    label: "Product Narrator",
-    style: "clear, warm, confident product-demo narrator; unhurried pace",
-  },
-  {
-    label: "Executive Briefing",
-    style: "authoritative executive briefing, crisp and composed",
-  },
-  {
-    label: "Developer Walkthrough",
-    style: "energetic developer walkthrough, upbeat and conversational",
-  },
-];
 
 export default function SettingsPage({ onChange }: { onChange: (s: Settings) => void }) {
   const [s, setS] = useState<Settings | null>(null);
   const [models, setModels] = useState<string[]>([]);
-  const [selectedProfileId, setSelectedProfileId] = useState("");
-  const [voiceStyle, setVoiceStyle] = useState("");
-  const [voiceSpeed, setVoiceSpeed] = useState(1.0);
-  const [voiceNote, setVoiceNote] = useState("");
   const [outputDir, setOutputDir] = useState("");
   const [defaultRes, setDefaultRes] = useState<"1080p" | "4k">("1080p");
   const [audience, setAudience] = useState("");
@@ -34,20 +13,9 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState<{ tone: "red" | "blue"; text: string } | null>(null);
 
-  const hydrate = (next: Settings, preferId?: string) => {
+  const hydrate = (next: Settings) => {
     setS(next);
     onChange(next);
-    const pid =
-      preferId && next.profiles.some((v) => v.id === preferId)
-        ? preferId
-        : next.active_profile || next.profiles[0]?.id || "";
-    setSelectedProfileId(pid);
-    const prof = next.profiles.find((v) => v.id === pid) ?? next.active;
-    if (prof) {
-      setVoiceStyle(prof.style);
-      setVoiceSpeed(prof.speed);
-      setVoiceNote(prof.description);
-    }
     setOutputDir(next.output_dir);
     setDefaultRes(next.default_resolution || "1080p");
     setAudience(next.audience);
@@ -69,16 +37,6 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
 
   if (!s) return null;
 
-  const handleVoicePick = (pid: string) => {
-    setSelectedProfileId(pid);
-    const prof = s.profiles.find((v) => v.id === pid);
-    if (prof) {
-      setVoiceStyle(prof.style);
-      setVoiceSpeed(prof.speed);
-      setVoiceNote(prof.description);
-    }
-  };
-
   const handleBrowseOutput = async () => {
     setMsg(null);
     setBusy("browse");
@@ -99,28 +57,17 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
     setBusy("save");
     setMsg(null);
     try {
-      let latest = await api.saveSettings({
+      const latest = await api.saveSettings({
         output_dir: outputDir.trim() || s.output_dir,
         default_resolution: defaultRes,
         audience,
         tts_model: ttsModel.trim() || s.tts_model,
       });
 
-      if (selectedProfileId) {
-        if (selectedProfileId !== latest.active_profile) {
-          latest = await api.activateProfile(selectedProfileId);
-        }
-        latest = await api.patchProfile(selectedProfileId, {
-          style: voiceStyle,
-          speed: voiceSpeed,
-          description: voiceNote.trim(),
-        });
-      }
-
-      hydrate(latest, selectedProfileId);
+      hydrate(latest);
       setMsg({
         tone: "blue",
-        text: `Settings saved${latest.active ? ` (Default voice: ${latest.active.name} at ${latest.active.speed.toFixed(2)}×)` : ""}.`,
+        text: "Settings saved.",
       });
     } catch (e2) {
       setMsg({ tone: "red", text: (e2 as Error).message });
@@ -134,93 +81,17 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
         <p className="mt-0.5 text-xs text-zinc-500">
-          Configure your default narrator voice, delivery style, speed/pace, usage note, output path, resolution, and default audience.
+          Configure your output path, default video resolution, default audience, and text-to-speech synthesis model.
         </p>
       </div>
 
-      {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+      {msg && (
+        <div role="status" aria-live="polite">
+          <Alert tone={msg.tone}>{msg.text}</Alert>
+        </div>
+      )}
 
       <form onSubmit={handleSave} className="space-y-4">
-        {/* Default Voice & Delivery */}
-        <section className="card space-y-4 p-4 sm:p-5">
-          <h2 className="text-sm font-semibold">Default Voice &amp; Delivery</h2>
-
-          {!s.profiles.length ? (
-            <Alert tone="blue">
-              No voice profiles yet. Create or pair one on the{" "}
-              <Link to="/voice-lab" className="font-semibold underline">
-                Voice Lab tab
-              </Link>
-              .
-            </Alert>
-          ) : (
-            <>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Default voice to use">
-                  <select
-                    className="input"
-                    value={selectedProfileId}
-                    onChange={(e) => handleVoicePick(e.target.value)}
-                  >
-                    {s.profiles.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} ({v.kind === "custom" ? "Custom" : "Standard"})
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-
-                <div className="space-y-1.5">
-                  <Field label="Delivery style">
-                    <input
-                      className="input"
-                      value={voiceStyle}
-                      onChange={(e) => setVoiceStyle(e.target.value)}
-                      placeholder="clear, warm, confident product-demo narrator; unhurried pace"
-                    />
-                  </Field>
-                  <div className="flex flex-wrap gap-1.5">
-                    {STYLE_CHIPS.map((c) => (
-                      <button
-                        key={c.label}
-                        type="button"
-                        onClick={() => setVoiceStyle(c.style)}
-                        className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                      >
-                        {c.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <PacingControl
-                  label="Speed / Pace"
-                  value={voiceSpeed}
-                  onChange={setVoiceSpeed}
-                  with={{
-                    profile_id: selectedProfileId,
-                    style: voiceStyle,
-                  }}
-                />
-              </div>
-
-              <Field
-                label="When to use this voice (note / description)"
-                hint="Helps Antigravity decide automatically when to choose this voice profile."
-              >
-                <textarea
-                  className="input min-h-16"
-                  value={voiceNote}
-                  onChange={(e) => setVoiceNote(e.target.value)}
-                  placeholder="Default voice for executive product demos, release briefings, and architecture walkthroughs."
-                />
-              </Field>
-            </>
-          )}
-        </section>
-
         {/* Output Path, Resolution & Audience */}
         <section className="card space-y-4 p-4 sm:p-5">
           <h2 className="text-sm font-semibold">Output Path, Resolution &amp; Audience</h2>

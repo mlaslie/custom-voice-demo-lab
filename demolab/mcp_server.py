@@ -34,7 +34,7 @@ STUDIO_APP_URI = "ui://voice-demo-lab/studio.html"
 
 mcp = MCPServer(
     "voice-demo-lab",
-    version="0.9.2",
+    version="0.9.3",
     instructions=(
         "Voice Demo Lab is a self-contained embedded plugin for Google Antigravity and Claude Desktop App that "
         "automates grounded, narrated 1080p/4K demo/overview videos from slides (created in session or user-provided "
@@ -256,8 +256,8 @@ def open_studio(project_id: str = "", page: str = "") -> dict:
     """Open Voice Demo Studio inside the host's embedded panel (Claude Desktop MCP App view or Google
     Antigravity Sidecar auxiliary pane — never launches an external system browser).
     - `page`: `""` (project view or project list), `"setup"` / `"auth"` (AI Studio or Google Cloud Agent Platform
-      authentication), `"voice-lab"` (custom voice replication, Voice Design/Remix, standard catalog), or
-      `"settings"` (voice profiles, pacing, output folder)."""
+      authentication), `"voice-lab"` (default voice & delivery, custom voice replication, Voice Design/Remix, standard catalog), or
+      `"settings"` (output folder, default resolution, audience, TTS model)."""
     client.ensure_server()
     route = _studio_route(project_id=project_id, page=page)
     client.call("POST", "/api/ui-state", json={"route": route})
@@ -488,7 +488,7 @@ def verify_voice_profile(profile: str = "") -> dict:
         **(
             {
                 "error": r["error"],
-                "studio_route": "/settings",
+                "studio_route": "/voice-lab",
                 "app_uri": STUDIO_APP_URI,
                 "sidecar_pill": SIDECAR_PILL,
             }

@@ -1,10 +1,12 @@
 import {
   CheckCircle2,
+  ChevronDown,
   Mic,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  Save,
   Sparkles,
   Square,
   Trash2,
@@ -18,6 +20,7 @@ import {
   api,
   credentialProviderLabel,
   credentialSummaryLabel,
+  hostAgentName,
   type AudioInputDevice,
   type Settings,
   type Voice,
@@ -56,6 +59,21 @@ const DESIGN_PRESETS = [
 ];
 
 const REMIX_BASE_SUGGESTIONS = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Zephyr"];
+
+const STYLE_CHIPS = [
+  {
+    label: "Product Narrator",
+    style: "clear, warm, confident product-demo narrator; unhurried pace",
+  },
+  {
+    label: "Executive Briefing",
+    style: "authoritative executive briefing, crisp and composed",
+  },
+  {
+    label: "Developer Walkthrough",
+    style: "energetic developer walkthrough, upbeat and conversational",
+  },
+];
 
 type AddVoiceMode = "create" | "design" | "pair";
 type RecTarget = "consent" | "sample" | null;
@@ -98,8 +116,16 @@ export default function VoiceLab({
   const [s, setS] = useState<Settings | null>(settings);
   const [msg, setMsg] = useState<{ tone: "red" | "blue"; text: string } | null>(null);
   const [busy, setBusy] = useState("");
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
+  const [addVoiceOpen, setAddVoiceOpen] = useState(false);
   const [mode, setMode] = useState<AddVoiceMode>("create");
   const modeTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Default Voice & Delivery state
+  const [selectedProfileId, setSelectedProfileId] = useState(settings?.active_profile || settings?.profiles[0]?.id || "");
+  const [voiceStyle, setVoiceStyle] = useState(settings?.active?.style ?? DEFAULT_STYLE);
+  const [voiceSpeed, setVoiceSpeed] = useState(settings?.active?.speed ?? 1.0);
+  const [voiceNote, setVoiceNote] = useState(settings?.active?.description ?? "");
 
   // Shared add-voice state
   const [keyId, setKeyId] = useState(settings?.keys[0]?.id ?? "");
@@ -171,11 +197,26 @@ export default function VoiceLab({
     }
   };
 
+  const syncDeliveryFromSettings = (next: Settings, preferId?: string) => {
+    const pid =
+      preferId && next.profiles.some((v) => v.id === preferId)
+        ? preferId
+        : next.active_profile || next.profiles[0]?.id || "";
+    setSelectedProfileId(pid);
+    const prof = next.profiles.find((v) => v.id === pid) ?? next.active;
+    if (prof) {
+      setVoiceStyle(prof.style);
+      setVoiceSpeed(prof.speed);
+      setVoiceNote(prof.description);
+    }
+  };
+
   useEffect(() => {
     api
       .settings()
       .then((loaded) => {
         setS(loaded);
+        syncDeliveryFromSettings(loaded);
         onChange(loaded);
       })
       .catch(() => {});
@@ -183,8 +224,17 @@ export default function VoiceLab({
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (settings) setS(settings);
+    if (settings) {
+      setS(settings);
+      syncDeliveryFromSettings(settings);
+    }
   }, [settings]);
+
+  const updateSettings = (next: Settings, preferId?: string) => {
+    setS(next);
+    syncDeliveryFromSettings(next, preferId);
+    onChange(next);
+  };
 
   useEffect(() => {
     if (!s?.keys.length) return;
@@ -213,11 +263,6 @@ export default function VoiceLab({
     };
   }, []);
 
-  const updateSettings = (next: Settings) => {
-    setS(next);
-    onChange(next);
-  };
-
   const run = async (name: string, fn: () => Promise<void>) => {
     setBusy(name);
     setMsg(null);
@@ -228,6 +273,51 @@ export default function VoiceLab({
     } finally {
       setBusy("");
     }
+  };
+
+  const handleDefaultVoicePick = (pid: string) => {
+    setSelectedProfileId(pid);
+    const prof = s?.profiles.find((v) => v.id === pid);
+    if (prof) {
+      setVoiceStyle(prof.style);
+      setVoiceSpeed(prof.speed);
+      setVoiceNote(prof.description);
+    }
+  };
+
+  const handleSaveDefaultDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProfileId || !s) return;
+    await run("save-delivery", async () => {
+      let latest = s;
+      if (selectedProfileId !== latest.active_profile) {
+        latest = await api.activateProfile(selectedProfileId);
+      }
+      latest = await api.patchProfile(selectedProfileId, {
+        style: voiceStyle,
+        speed: voiceSpeed,
+        description: voiceNote.trim(),
+      });
+      updateSettings(latest, selectedProfileId);
+      setMsg({
+        tone: "blue",
+        text: `Saved default voice & delivery${latest.active ? ` (${latest.active.name} at ${latest.active.speed.toFixed(2)}×)` : ""}.`,
+      });
+    });
+  };
+
+  const handleToggleAddVoice = () => {
+    setAddVoiceOpen((prev) => {
+      const next = !prev;
+      if (!next && testingMic) {
+        stopPolling();
+        setTestingMic(false);
+        setLiveTelemetry(null);
+        activeCaptureRef.current = false;
+        api.stopAudioCapture().catch(() => {});
+      }
+      return next;
+    });
   };
 
   const startPolling = () => {
@@ -673,44 +763,183 @@ export default function VoiceLab({
         </div>
       </section>
 
-      {/* Add Voice: Replicate / Design & Remix / Pair Existing */}
+      {/* Default Voice & Delivery (collapsible, collapsed by default) */}
       <section className="card overflow-hidden">
-        <div className="border-b border-zinc-200 px-4 pt-3.5 dark:border-zinc-800 sm:px-5">
-          <div className="pb-2">
-            <h2 className="text-sm font-semibold">Add Voice</h2>
-            <p className="text-xs text-zinc-500">
-              Replicate a speaker with live HAL 9000 telemetry, design or remix a custom persona with{" "}
-              <code>gemini-3.8-flash-tts</code>, or pair an existing project/catalog voice.
-            </p>
-          </div>
-          <div role="tablist" aria-label="Voice creation modes" className="studio-tablist">
-            {modeItems.map((item, idx) => {
-              const Icon = item.icon;
-              const selected = mode === item.key;
-              return (
-                <button
-                  key={item.key}
-                  id={`voicelab-tab-${item.key}`}
-                  ref={(el) => {
-                    modeTabRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => setMode(item.key)}
-                  onKeyDown={(e) => onModeKeyDown(idx, e)}
-                  className="studio-tab"
-                >
-                  <Icon className="size-3.5" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <h2>
+          <button
+            type="button"
+            aria-expanded={deliveryOpen}
+            onClick={() => setDeliveryOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 sm:px-5"
+          >
+            <span className="flex min-w-0 items-start gap-2.5">
+              <ChevronDown
+                aria-hidden="true"
+                className={`mt-0.5 size-4 shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${
+                  deliveryOpen ? "rotate-0" : "-rotate-90"
+                }`}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Default Voice &amp; Delivery
+                </span>
+                <span className="mt-0.5 block text-xs text-zinc-500">
+                  Configure your default narrator voice, delivery style, speed/pace, and usage guidance.
+                </span>
+              </span>
+            </span>
+            {s.active && (
+              <Badge tone="green">
+                {s.active.name} · {s.active.speed.toFixed(2)}×
+              </Badge>
+            )}
+          </button>
+        </h2>
 
-        <div className="space-y-4 p-4 sm:p-5">
+        {deliveryOpen && (
+          <div className="border-t border-zinc-200 p-4 dark:border-zinc-800 sm:p-5">
+            {!s.profiles.length ? (
+              <Alert tone="blue">
+                No voice profiles yet. Expand <strong>Add Voice</strong> below to replicate, design, or pair a voice first.
+              </Alert>
+            ) : (
+              <form onSubmit={handleSaveDefaultDelivery} className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Default voice to use">
+                    <select
+                      className="input"
+                      value={selectedProfileId}
+                      onChange={(e) => handleDefaultVoicePick(e.target.value)}
+                    >
+                      {s.profiles.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} ({v.kind === "custom" ? "Custom" : "Standard"})
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+
+                  <div className="space-y-1.5">
+                    <Field label="Delivery style">
+                      <input
+                        className="input"
+                        value={voiceStyle}
+                        onChange={(e) => setVoiceStyle(e.target.value)}
+                        placeholder="clear, warm, confident product-demo narrator; unhurried pace"
+                      />
+                    </Field>
+                    <div className="flex flex-wrap gap-1.5">
+                      {STYLE_CHIPS.map((c) => (
+                        <button
+                          key={c.label}
+                          type="button"
+                          onClick={() => setVoiceStyle(c.style)}
+                          className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <PacingControl
+                    label="Speed / Pace"
+                    value={voiceSpeed}
+                    onChange={setVoiceSpeed}
+                    with={{
+                      profile_id: selectedProfileId,
+                      style: voiceStyle,
+                    }}
+                  />
+                </div>
+
+                <Field
+                  label="When to use this voice (note / description)"
+                  hint={`Helps ${hostAgentName()} decide automatically when to choose this voice profile.`}
+                >
+                  <textarea
+                    className="input min-h-16"
+                    value={voiceNote}
+                    onChange={(e) => setVoiceNote(e.target.value)}
+                    placeholder="Default voice for executive product demos, release briefings, and architecture walkthroughs."
+                  />
+                </Field>
+
+                <div className="flex justify-end">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    busy={busy === "save-delivery"}
+                    icon={<Save className="size-4" aria-hidden="true" />}
+                  >
+                    Save Default &amp; Delivery
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Add Voice: Replicate / Design & Remix / Pair Existing (collapsible, collapsed by default) */}
+      <section className="card overflow-hidden">
+        <h2>
+          <button
+            type="button"
+            aria-expanded={addVoiceOpen}
+            onClick={handleToggleAddVoice}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 sm:px-5"
+          >
+            <span className="flex min-w-0 items-start gap-2.5">
+              <ChevronDown
+                aria-hidden="true"
+                className={`mt-0.5 size-4 shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${
+                  addVoiceOpen ? "rotate-0" : "-rotate-90"
+                }`}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-zinc-900 dark:text-zinc-100">Add Voice</span>
+                <span className="mt-0.5 block text-xs text-zinc-500">
+                  Replicate your voice or Design a custom voice
+                </span>
+              </span>
+            </span>
+          </button>
+        </h2>
+
+        {addVoiceOpen && (
+          <>
+            <div className="border-t border-b border-zinc-200 px-4 pt-1 dark:border-zinc-800 sm:px-5">
+              <div role="tablist" aria-label="Voice creation modes" className="studio-tablist">
+                {modeItems.map((item, idx) => {
+                  const Icon = item.icon;
+                  const selected = mode === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      id={`voicelab-tab-${item.key}`}
+                      ref={(el) => {
+                        modeTabRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setMode(item.key)}
+                      onKeyDown={(e) => onModeKeyDown(idx, e)}
+                      className="studio-tab"
+                    >
+                      <Icon className="size-3.5" aria-hidden="true" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-4 p-4 sm:p-5">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Voice profile name *">
               <input
@@ -1147,7 +1376,9 @@ export default function VoiceLab({
               </form>
             </div>
           )}
-        </div>
+            </div>
+          </>
+        )}
       </section>
 
       <ConfirmDialog
