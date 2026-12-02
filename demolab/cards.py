@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import re
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -179,3 +180,31 @@ def render_cards(cards: list[dict], out_dir: pathlib.Path, width: int = W, heigh
 def card_key(c: dict) -> str:
     sig = json.dumps({k: c.get(k) for k in ("title", "kicker", "sub", "bullets")}, sort_keys=True)
     return hashlib.sha1(sig.encode()).hexdigest()[:12]
+
+
+_THANK_YOU_RE = re.compile(r"\bthank\s*you\b|\bthanks\b", re.I)
+
+
+def is_thank_you_segment(seg) -> bool:
+    """Return True if a Segment or card/slide dict already serves as a closing Thank You slide."""
+    if isinstance(seg, dict):
+        stype = seg.get("type", "card")
+        title = seg.get("title") or ""
+        kicker = seg.get("kicker") or ""
+    else:
+        stype = getattr(seg, "type", "")
+        title = getattr(seg, "title", "") or ""
+        kicker = getattr(seg, "kicker", "") or ""
+    if stype not in ("card", "slide"):
+        return False
+    return bool(_THANK_YOU_RE.search(title) or _THANK_YOU_RE.search(kicker))
+
+
+def thank_you_card(project_name: str = "") -> dict:
+    """Default Google-styled closing Thank You card appended whenever a script doesn't end with one."""
+    return {
+        "title": "Thank you",
+        "kicker": (project_name or "").strip()[:64],
+        "sub": "Thanks for watching.",
+        "bullets": [],
+    }

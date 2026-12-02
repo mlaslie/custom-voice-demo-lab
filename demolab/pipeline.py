@@ -11,7 +11,7 @@ from typing import NamedTuple
 import httpx
 
 from . import config, gemini, sources, store
-from .cards import card_key, render_cards
+from .cards import card_key, is_thank_you_segment, render_cards, thank_you_card
 from .compose import StepSequence, Still, compose
 from .models import Project, RESOLUTION_DIMS, Render, Resolution, normalize_resolution
 
@@ -188,9 +188,12 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
         job.say(f"Narrating {n + 1}/{len(texts)}", 0.45 * n / max(1, len(texts)))
         audio[key] = narrate(p, text.strip())
 
-    # 2. title cards (pure Pillow, supersampled)
+    # 2. title cards (pure Pillow, supersampled) + guaranteed closing Thank You slide
     job.say(f"Rendering {res.upper()} title cards", 0.50)
+    auto_thank_you = None if is_thank_you_segment(p.segments[-1]) else thank_you_card(p.name)
     cards = [s.model_dump(include={"title", "kicker", "sub", "bullets"}) for s in p.segments if s.type == "card"]
+    if auto_thank_you is not None:
+        cards.append(auto_thank_you)
     card_png = render_cards(cards, config.HOME / "cards", width=w, height=h) if cards else {}
 
     # 3. compose MP4 from cards, slides (re-rendered natively at target res if >1080p), and captured AGY browser frames
@@ -214,6 +217,8 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
                     after_clip=audio.get(f"{s.id}:after"),
                 )
             )
+    if auto_thank_you is not None:
+        pieces.append(Still(card_png[card_key(auto_thank_you)], []))
     name = f"{_slug(p.name)}-{res}-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
     out = out_root / name
     secs = compose(pieces, [], [], build / "frames", build / "work", out, width=w, height=h)

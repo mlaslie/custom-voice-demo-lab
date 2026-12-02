@@ -110,7 +110,10 @@ or `ff_what` / `ff_elapsed` for fast-forwarded waits.
   rather than reading slide bullets word-for-word.
 - For live web `step`s: state clearly what the step will accomplish (`narration`), show the interaction, then
   point out the concrete outcome on screen (`after_narration`).
-- End with a narrated recap `card` whose `bullets` summarize 3–4 key takeaways. Skip cheesy taglines.
+- End with a narrated recap `card` whose `bullets` summarize 3–4 key takeaways, followed by a closing
+  `"Thank you"` `card` (e.g. `{"type": "card", "kicker": "<Project Title>", "title": "Thank you",
+  "sub": "Thanks for watching.", "narration": "Thank you for watching."}`). If omitted, the renderer
+  automatically appends a clean Google-styled Thank You closing slide at the end of every video.
 
 ## 5. Writing for the Ear (Gemini TTS)
 - Short, conversational sentences. **Zero markdown, bullet symbols, backticks, emoji, or raw URLs** in

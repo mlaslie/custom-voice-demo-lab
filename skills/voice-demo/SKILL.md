@@ -125,7 +125,7 @@ Every script must be rooted in verified technical reality—never guesswork:
 
 ### Step 6: Author the Grounded Script (`script_guide` -> `write_script`)
 1. Call `script_guide()` and follow its structure and TTS ear-writing rules:
-   - Open with an intro `card`, use `slide` segments for deck visuals (synthesizing meaning + speaker notes + research rather than reading slide text verbatim), use `step` segments for live website interactions (`narration` + `actions` + `after_narration`), and close with a narrated recap `card`.
+   - Open with an intro `card`, use `slide` segments for deck visuals (synthesizing meaning + speaker notes + research rather than reading slide text verbatim), use `step` segments for live website interactions (`narration` + `actions` + `after_narration`), close with a narrated recap `card`, and always finish with a closing `"Thank you"` `card` (the renderer also automatically appends a Google-styled Thank You closing slide whenever a script does not end with one).
    - Populate `"citations"` on each segment referencing the `save_research` titles or slide numbers backing that segment.
    - Write natural spoken English: no markdown, no raw URLs, spell out numbers/versions naturally, expand acronyms on first use.
 2. Call `write_script(project_id, segments)`. Fix any validation `errors` and address `warnings`.
