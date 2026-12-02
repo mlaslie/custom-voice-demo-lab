@@ -256,6 +256,17 @@ def test_wire_routing_for_agent_platform_global_custom_vs_regional_standard(tmp_
                     ]
                 })
             if path.endswith("/voices") and request.method == "POST":
+                if body_obj.get("store") is True and "model" in body_obj.get("voice", {}):
+                    return httpx.Response(
+                        400,
+                        json={
+                            "error": {
+                                "code": 400,
+                                "message": "Model should not be set when store is true.",
+                                "status": "INVALID_ARGUMENT",
+                            }
+                        },
+                    )
                 if body_obj.get("store") is False:
                     return httpx.Response(200, json={
                         "key": "voicekey_ephemeral999",
@@ -333,7 +344,7 @@ def test_wire_routing_for_agent_platform_global_custom_vs_regional_standard(tmp_
         "locations/global/publishers/google/models/gemini-3.8-flash-tts:generateContent"
     )
 
-    # 4. Prompted Voice Design + Remix sends `type: "prompted"` to `locations/global/voices`
+    # 4. Prompted Voice Design + Remix (`store=True`) omits `voice.model` and sends `type: "prompted"` to `locations/global/voices`
     designed = gemini.design_custom_voice(
         agp_regional,
         "Remixed Narrator",
@@ -345,21 +356,39 @@ def test_wire_routing_for_agent_platform_global_custom_vs_regional_standard(tmp_
     _, url_des, _, body_des = captured[-1]
     assert url_des == "https://aiplatform.googleapis.com/v1beta1/projects/corp-ai-prod/locations/global/voices"
     assert body_des["store"] is True
+    assert "model" not in body_des["voice"]
     assert body_des["voice"]["type"] == "prompted"
     assert body_des["voice"]["prompted"] == {"input": "Slightly deeper and calmer pacing", "base_voice": "Puck"}
 
-    # 5. Stateless Voice Replication sends `store: False` and returns `voicekey_...`
+    # 5. Stateful (`store=True`) omits `voice.model`; Stateless (`store=False`) sends `store: False` and returns `voicekey_...`
     wav_raw = _silent_wav_bytes()
+    stored_rep = gemini.create_custom_voice(
+        agp_regional,
+        "Stored Clone",
+        wav_raw,
+        wav_raw,
+        model="gemini-3.8-flash-tts",
+        store=True,
+    )
+    assert stored_rep["id"] == "voice_new999" and stored_rep["stateless"] is False
+    _, _, _, body_stored = captured[-1]
+    assert body_stored["store"] is True
+    assert "model" not in body_stored["voice"]
+    assert body_stored["voice"]["display_name"] == "Stored Clone"
+
     stateless = gemini.create_custom_voice(
         agp_regional,
         "Ephemeral Clone",
         wav_raw,
         wav_raw,
-        model="gemini-3.8-flash-tts",
+        model="gemini-3.8-flash-lite-tts",
         store=False,
     )
     assert stateless["stateless"] is True
     assert stateless["voice_key"] == "voicekey_ephemeral999"
+    _, _, _, body_stateless = captured[-1]
+    assert body_stateless["store"] is False
+    assert body_stateless["voice"]["model"] == "gemini-3.8-flash-tts"
 
     # 6. AI Studio still routes cleanly to generativelanguage.googleapis.com/v1beta with x-goog-api-key
     aistudio_auth = config.AuthTarget(provider="aistudio", auth_mode="api_key", api_key="AIzaMOCKKEY1234567890")

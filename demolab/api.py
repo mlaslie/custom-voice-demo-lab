@@ -30,7 +30,7 @@ CORS_HEADERS = {
     "Access-Control-Allow-Private-Network": "true",
 }
 
-app = FastAPI(title="Voice Demo Lab", version="0.9.1")
+app = FastAPI(title="Voice Demo Lab", version="0.9.2")
 
 
 @app.middleware("http")

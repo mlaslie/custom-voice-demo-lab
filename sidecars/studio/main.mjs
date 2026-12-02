@@ -187,6 +187,16 @@ function spawnEnsureBackend() {
 }
 
 async function ensureBackend(force = false) {
+  if (cachedBackend && !force) {
+    try {
+      const saved = parseInt(readFileSync(PORT_FILE, 'utf-8').trim(), 10);
+      if (saved > 0 && saved !== cachedBackend.port) {
+        cachedBackend = null;
+      }
+    } catch {
+      // ignore missing port file
+    }
+  }
   if (cachedBackend && !force) return cachedBackend;
   if (inflightEnsure) return inflightEnsure;
 

@@ -548,14 +548,21 @@ def create_custom_voice(
     loc_override = "global" if target.provider == "agent_platform" else None
     voice_payload: dict = {
         "type": "replicated",
-        "model": clean_model,
         "replicated": {
             "source_audio": {"mime_type": "audio/wav", "data": base64.b64encode(src_wav).decode("ascii")},
             "consent_audio": {"mime_type": "audio/wav", "data": base64.b64encode(consent_wav).decode("ascii")},
         },
     }
     if store:
+        # Voices API forbids `voice.model` when `store=True` ("Model should not be set when store is true.")
         voice_payload["display_name"] = clean_name
+    elif clean_model:
+        eff_voice_model = (
+            "gemini-3.8-flash-tts"
+            if ("lite" in clean_model or clean_model.startswith("gemini-3.1"))
+            else clean_model
+        )
+        voice_payload["model"] = eff_voice_model
 
     try:
         client = _build_client(target, location_override=loc_override, timeout=180.0)
@@ -638,10 +645,10 @@ def design_custom_voice(
     if clean_base:
         prompted_cfg["base_voice"] = clean_base
 
+    # Voices API forbids `voice.model` when `store=True` ("Model should not be set when store is true.")
     voice_payload = {
         "type": "prompted",
         "display_name": clean_name,
-        "model": clean_model,
         "prompted": prompted_cfg,
     }
     try:

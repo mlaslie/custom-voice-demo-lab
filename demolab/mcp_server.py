@@ -34,7 +34,7 @@ STUDIO_APP_URI = "ui://voice-demo-lab/studio.html"
 
 mcp = MCPServer(
     "voice-demo-lab",
-    version="0.9.1",
+    version="0.9.2",
     instructions=(
         "Voice Demo Lab is a self-contained embedded plugin for Google Antigravity and Claude Desktop App that "
         "automates grounded, narrated 1080p/4K demo/overview videos from slides (created in session or user-provided "
