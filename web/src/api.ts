@@ -123,12 +123,68 @@ export interface ResearchItem {
   added_at: number;
 }
 
+export type WebAuthStatus =
+  | "unchecked"
+  | "authenticated"
+  | "confirm_account"
+  | "login_required"
+  | "switching_account"
+  | "not_needed";
+
 export interface WebAuth {
-  status: "unchecked" | "authenticated" | "login_required" | "not_needed";
+  status: WebAuthStatus;
   checked_url: string;
   account_hint: string;
+  detected_account?: string;
+  detected_org_or_project?: string;
+  target_account?: string;
+  auth_wall_kind?: string;
+  login_url?: string;
+  preview_shot?: string;
   notes: string;
   updated_at: number;
+}
+
+export interface SwitchPlan {
+  provider: string;
+  strategy: "idp_account_chooser" | "origin_storage_wipe" | string;
+  base_url: string;
+  hostname: string;
+  action_url: string;
+  target_account: string;
+  cleared_step_frames: boolean;
+  clear_storage_script: string;
+  agent_instructions: string;
+}
+
+export interface SetWebAuthOptions {
+  checked_url?: string;
+  account_hint?: string;
+  detected_account?: string;
+  detected_org_or_project?: string;
+  target_account?: string | null;
+  auth_wall_kind?: string;
+  login_url?: string;
+  clear_step_frames?: boolean;
+  confirm_override?: boolean;
+  notes?: string;
+}
+
+export function effectiveWebAuthStatus(p: Pick<Project, "web_auth" | "has_login">): WebAuthStatus {
+  if (p.web_auth?.status) return p.web_auth.status;
+  return p.has_login ? "authenticated" : "unchecked";
+}
+
+export function isWebAuthReady(status: WebAuthStatus): boolean {
+  return status === "authenticated" || status === "not_needed";
+}
+
+export function webAuthAccountLabel(auth?: Partial<WebAuth> | null): string {
+  if (!auth) return "";
+  if (auth.detected_account && auth.detected_org_or_project) {
+    return `${auth.detected_account} · ${auth.detected_org_or_project}`;
+  }
+  return auth.detected_account || auth.account_hint || auth.detected_org_or_project || "";
 }
 
 export interface Readiness {
@@ -223,10 +279,73 @@ export interface ProjectSummary {
   renders_detail?: RenderDetail[];
   sources: number;
   research_count: number;
-  web_auth_status: WebAuth["status"];
+  web_auth_status: WebAuthStatus;
+  web_auth_account?: string;
 }
 
-export interface ApiKey { id: string; name: string; hint: string; created_at: number }
+export type AuthProvider = "aistudio" | "agent_platform";
+export type AuthMode = "api_key" | "adc" | "service_account" | "express_key";
+export type VoiceTypeKind = "prebuilt" | "replicated" | "prompted" | "stateless";
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  provider?: AuthProvider;
+  auth_mode?: AuthMode;
+  project_id?: string;
+  location?: string;
+  quota_project_id?: string;
+  service_account_email?: string;
+  hint: string;
+  created_at: number;
+}
+
+export interface GcpAdcStatus {
+  available: boolean;
+  credential_type: string;
+  default_project: string;
+  quota_project: string;
+  account_hint: string;
+  gcloud_projects: string[];
+  active_gcloud_config: string;
+  error: string;
+}
+
+export interface AddCredentialInput {
+  name?: string;
+  provider: AuthProvider;
+  auth_mode: AuthMode;
+  key?: string;
+  project_id?: string;
+  location?: string;
+  quota_project_id?: string;
+  service_account_json?: string;
+}
+
+export function credentialProviderLabel(k?: ApiKey | null): string {
+  if (!k) return "Missing credential";
+  if (k.provider === "agent_platform") {
+    if (k.auth_mode === "adc") return "Agent Platform · ADC";
+    if (k.auth_mode === "service_account") return "Agent Platform · Service Account";
+    return "Agent Platform · API Key";
+  }
+  return "AI Studio";
+}
+
+export function credentialSummaryLabel(k?: ApiKey | null): string {
+  if (!k) return "missing credential";
+  if (k.provider === "agent_platform") {
+    if (k.auth_mode === "adc") {
+      return `${k.name} (ADC · ${k.project_id || "default"} · ${k.location || "global"})`;
+    }
+    if (k.auth_mode === "service_account") {
+      return `${k.name} (SA · ${k.project_id || "default"} · ${k.location || "global"})`;
+    }
+    const projPart = k.project_id ? `${k.project_id} · ` : "";
+    return `${k.name} (${projPart}••••${k.hint})`;
+  }
+  return `${k.name} (••••${k.hint})`;
+}
 
 export interface VoiceProfile {
   id: string;
@@ -236,13 +355,24 @@ export interface VoiceProfile {
   voice: string;
   voice_name: string;
   kind: "custom" | "standard";
+  voice_type?: VoiceTypeKind;
+  stateless?: boolean;
+  expires_at?: number;
   style: string;
   speed: number;
   verified_at: number;
   verify_error: string;
 }
 
-export interface Voice { id: string; name: string; kind: "custom" | "standard"; locale: string }
+export interface Voice {
+  id: string;
+  name: string;
+  kind: "custom" | "standard";
+  voice_type?: VoiceTypeKind;
+  stateless?: boolean;
+  expires_at?: number;
+  locale: string;
+}
 export interface KeyVoices {
   custom: Voice[]; standard: Voice[]; standard_total: number; multilingual: number;
   locales: { code: string; count: number }[];
@@ -253,8 +383,9 @@ export interface Settings {
   profiles: VoiceProfile[];
   active_profile: string;
   active: VoiceProfile | null;
+  active_provider?: "" | AuthProvider;
   setup_needed: boolean;
-  key_source: "env" | "keychain";
+  key_source: "env" | "env_agent_platform" | "keychain";
   tts_model: string;
   output_dir: string;
   default_resolution: Resolution;
@@ -330,6 +461,26 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return r.headers.get("content-type")?.includes("json") ? r.json() : (r.blob() as Promise<T>);
 }
 
+function setWebAuthReq(id: string, status: WebAuthStatus, account_hint?: string, notes?: string): Promise<Project>;
+function setWebAuthReq(id: string, status: WebAuthStatus, opts: SetWebAuthOptions): Promise<Project>;
+function setWebAuthReq(
+  id: string,
+  status: WebAuthStatus,
+  optsOrHint: string | SetWebAuthOptions = "",
+  notes = "",
+): Promise<Project> {
+  const payload: Record<string, unknown> = { status };
+  if (typeof optsOrHint === "string") {
+    payload.account_hint = optsOrHint;
+    payload.notes = notes;
+  } else {
+    for (const [key, value] of Object.entries(optsOrHint)) {
+      if (value !== undefined) payload[key] = value;
+    }
+  }
+  return req<Project>("POST", `/api/projects/${id}/web-auth`, payload);
+}
+
 export const api = {
   settings: () => req<Settings>("GET", "/api/settings"),
   saveSettings: (s: Partial<Settings>) => req<Settings>("PUT", "/api/settings", s),
@@ -345,8 +496,16 @@ export const api = {
     if (!r.ok) { let m = `${r.status}`; try { m = (await r.json()).detail ?? m; } catch { /* not json */ } throw new Error(m); }
     return { blob: await r.blob(), seconds: Number(r.headers.get("X-Seconds")), wpm: Number(r.headers.get("X-Words-Per-Minute")) };
   },
+  adcStatus: () => req<GcpAdcStatus>("GET", "/api/gcp/adc-status"),
   addKey: (name: string, key: string) =>
-    req<{ key: ApiKey; custom_voices: number; settings: Settings }>("POST", "/api/keys", { name, key }),
+    req<{ key: ApiKey; custom_voices: number; standard_voices?: number; settings: Settings }>("POST", "/api/keys", {
+      name,
+      provider: "aistudio",
+      auth_mode: "api_key",
+      key,
+    }),
+  addCredential: (b: AddCredentialInput) =>
+    req<{ key: ApiKey; custom_voices: number; standard_voices?: number; settings: Settings }>("POST", "/api/keys", b),
   verifyKey: (id: string) =>
     req<{ ok: boolean; custom_voices: number; standard_voices: number }>("POST", `/api/keys/${id}/verify`),
   deleteKey: (id: string) => req<Settings>("DELETE", `/api/keys/${id}`),
@@ -359,9 +518,20 @@ export const api = {
     style?: string;
     speed?: number;
     activate?: boolean;
+    store?: boolean;
     source_audio_b64: string;
     consent_audio_b64: string;
   }) => req<{ voice: Voice; settings: Settings }>("POST", "/api/custom-voices", b),
+  designCustomVoice: (b: {
+    key_id: string;
+    name: string;
+    prompt: string;
+    base_voice?: string;
+    description?: string;
+    style?: string;
+    speed?: number;
+    activate?: boolean;
+  }) => req<{ voice: Voice; settings: Settings }>("POST", "/api/custom-voices/design", b),
   addProfile: (b: Omit<VoiceProfile, "id" | "verified_at" | "verify_error" | "speed"> & { speed?: number; activate?: boolean }) => req<Settings>("POST", "/api/profiles", b),
   patchProfile: (id: string, b: Partial<VoiceProfile>) => req<Settings>("PATCH", `/api/profiles/${id}`, b),
   deleteProfile: (id: string, deleteRemote = false) =>
@@ -385,9 +555,17 @@ export const api = {
     req<Project>("PATCH", `/api/projects/${id}/segments/${sid}`, b),
   approve: (id: string, approved: boolean) => req<Project>("POST", `/api/projects/${id}/approve`, { approved }),
 
-  setWebAuth: (id: string, status: WebAuth["status"], account_hint = "", notes = "") =>
-    req<Project>("POST", `/api/projects/${id}/web-auth`, { status, account_hint, notes }),
-  forgetLogin: (id: string) => req<Project>("DELETE", `/api/projects/${id}/login`),
+  setWebAuth: setWebAuthReq,
+  confirmWebAuth: (id: string, target_account = "") =>
+    req<Project>("POST", `/api/projects/${id}/web-auth/confirm`, { target_account }),
+  switchWebAuth: (
+    id: string,
+    opts: { target_account?: string; clear_step_frames?: boolean; notes?: string } = {},
+  ) => req<{ project: Project; switch_plan: SwitchPlan }>("POST", `/api/projects/${id}/web-auth/switch`, opts),
+  webAuthPlan: (id: string) =>
+    req<{ switch_plan: SwitchPlan; probe_heuristics: unknown }>("GET", `/api/projects/${id}/web-auth/plan`),
+  forgetLogin: (id: string, clearTarget = false) =>
+    req<Project>("DELETE", `/api/projects/${id}/login${clearTarget ? "?clear_target=true" : ""}`),
   readiness: (id: string) => req<Readiness>("GET", `/api/projects/${id}/readiness`),
 
   render: (id: string, force = false, resolution: "" | Resolution = "") =>

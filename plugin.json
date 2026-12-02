@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "custom-voice-demo-lab",
   "displayName": "Voice Demo Lab",
-  "version": "0.7.0",
-  "description": "Automate research-grounded 1080p and 4K demo and overview videos from slides or live websites in Google Antigravity, voiced in your custom or standard Gemini TTS voice.",
+  "version": "0.8.0",
+  "description": "Automate research-grounded 1080p and 4K demo and overview videos from slides or live websites in Google Antigravity, voiced in your custom or standard Gemini 3.8 Flash TTS voice via Google AI Studio or Google Cloud Agent Platform.",
   "suggestedPrompts": [
     "Create a narrated demo video from the slides we built in this session",
     "Turn this Google Slides deck into a grounded overview video in my custom voice",
@@ -11,5 +11,5 @@
   ],
   "author": { "name": "Matthew Laslie" },
   "repository": "https://github.com/mlaslie/custom-voice-demo-lab",
-  "keywords": ["antigravity", "demo", "narration", "tts", "gemini", "video", "slides", "browser", "4k", "pptx"]
+  "keywords": ["antigravity", "demo", "narration", "tts", "gemini", "agent-platform", "video", "slides", "browser", "4k", "pptx"]
 }

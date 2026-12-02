@@ -292,17 +292,35 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
             />
           </Field>
 
-          <Field
-            label="Text-to-speech model"
-            hint="Your coding agent writes scripts; this Gemini model synthesizes voice narration."
-          >
-            <input
-              className="input font-mono"
-              value={ttsModel}
-              onChange={(e) => setTtsModel(e.target.value)}
-              list="models"
-            />
-          </Field>
+          <div className="space-y-1.5">
+            <Field
+              label="Text-to-speech model"
+              hint="Synthesizes voice narration across AI Studio and Google Cloud Agent Platform."
+            >
+              <input
+                name="tts_model"
+                className="input font-mono"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={ttsModel}
+                onChange={(e) => setTtsModel(e.target.value)}
+                list="models"
+              />
+            </Field>
+            <div className="flex flex-wrap gap-1.5">
+              {["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setTtsModel(m)}
+                  className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
           <datalist id="models">
             {models.map((m) => (
               <option key={m} value={m} />

@@ -2,19 +2,19 @@
 name: voice-demo
 description: >-
   Automate grounded, narrated 1080p and 4K demo and overview videos in Google Antigravity (and Claude Code) using the
-  user's custom or standard Gemini TTS voice. Supports: (1) slides created in Antigravity + session context +
-  user instructions, (2) user-provided slides (Google Slides, PDF, PPTX) + context + directions, and (3) live
-  website walkthroughs (e.g. console.cloud.google.com) executed 100% inside Antigravity's built-in browser with
-  interactive login onboarding, plus hybrid slide + live-website videos.
+  user's custom or standard Gemini 3.8 Flash TTS voice via Google AI Studio or Google Cloud Agent Platform. Supports:
+  (1) slides created in Antigravity + session context + user instructions, (2) user-provided slides (Google Slides,
+  PDF, PPTX) + context + directions, and (3) live website walkthroughs (e.g. console.cloud.google.com) executed 100%
+  inside Antigravity's built-in browser with interactive login onboarding, plus hybrid slide + live-website videos.
 ---
 
 # Voice Demo Lab (Google Antigravity Plugin)
 
-Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×2160`)** narrated demo and overview videos completely orchestrated by **Google Antigravity** (primary) and compatible with Claude Code.
+Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×2160`)** narrated demo and overview videos completely orchestrated by **Google Antigravity** (primary) and compatible with Claude Code, backed by either **Google AI Studio** or **Google Cloud Agent Platform** (`gemini-3.8-flash-tts`).
 
 - **Plugin-only**: No standalone user CLI, no external Playwright browser windows.
 - **Studio Sidecar Panel**: Always surface `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line in chat so the user can open the Studio in Antigravity's auxiliary side pane with one click.
-- **Gemini TTS speaks; you research & write**: Gemini TTS is used strictly for voice synthesis. You ground the script in authoritative technical docs, recent blogs/announcements, videos, slides, and live UI state.
+- **Gemini TTS speaks; you research & write**: Gemini TTS (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`) is used strictly for voice synthesis and custom voice design/replication. You ground the script in authoritative technical docs, recent blogs/announcements, videos, slides, and live UI state.
 
 ---
 
@@ -22,23 +22,28 @@ Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×
 
 | Scenario | Inputs | Visual Pipeline |
 |---|---|---|
-| **1. In-AGY Created Slides** (`scenario="slides"`) | Slides created in this AGY session (`gslides`, PDF, or PPTX) + AGY session context + user instructions | 2× supersampled Google Cloud title cards + 1080p slides |
-| **2. User-Provided Slides** (`scenario="slides"`) | User's Google Slides URL/ID, `.pdf`, or `.pptx` + user context & directions | 2× supersampled title cards + 1080p slides + speaker notes |
-| **3. Live Website Walkthrough** (`scenario="website"`) | Website URL (e.g. `https://console.cloud.google.com` or `localhost`) + user context & instructions | Title cards + 1080p live steps captured in Antigravity's built-in `browser` subagent |
+| **1. In-AGY Created Slides** (`scenario="slides"`) | Slides created in this AGY session (`gslides`, PDF, or PPTX) + AGY session context + user instructions | 2× supersampled Google Cloud title cards + 1080p/4K slides |
+| **2. User-Provided Slides** (`scenario="slides"`) | User's Google Slides URL/ID, `.pdf`, or `.pptx` + user context & directions | 2× supersampled title cards + 1080p/4K slides + speaker notes |
+| **3. Live Website Walkthrough** (`scenario="website"`) | Website URL (e.g. `https://console.cloud.google.com` or `localhost`) + user context & instructions | Title cards + 1080p/4K live steps captured in Antigravity's built-in `browser` subagent |
 | **4. Hybrid** (`scenario="hybrid"`) | Slides + live website URL + instructions | Title cards + slides + live AGY Browser walkthrough steps in one timeline |
 
 ---
 
 ## End-to-End Orchestration Workflow
 
-### Step 1: Check Voice Setup (`get_settings`)
+### Step 1: Check Provider & Voice Setup (`get_settings`)
 1. Call `get_settings()`.
 2. If `setup_needed` is `true`:
-   - Call `open_studio(page="setup", open_browser=False)`.
-   - Output `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line and ask the user to add their Gemini API key and choose a custom or standard narrator voice in the Studio side pane.
-   - **STOP and wait** for the user to confirm setup is complete.
-   - **Security invariant**: NEVER ask for, accept, repeat, or store a `GEMINI_API_KEY` in chat or tool calls—even if pasted by the user.
-3. If the user asks for a specific saved voice ("use my formal voice", "switch to Kore"), check `list_voice_profiles()` and pass `voice_profile` to `start_demo` or call `use_voice_profile`.
+   - **If the user wants Google Cloud Agent Platform with local Application Default Credentials (`ADC`)**:
+     - Call `get_agent_platform_adc_status()` to check ADC availability and discovered Google Cloud project IDs.
+     - If ADC is available and a project ID is known (or confirmed with the user), call `connect_agent_platform_adc(project_id=..., location="global")`. You can then pair a voice or call `design_voice(...)` to create a custom `gemini-3.8-flash-tts` voice persona!
+   - **Otherwise (AI Studio API key, Service Account JSON, Express API key, or interactive voice recording)**:
+     - Call `open_studio(page="setup", open_browser=False)`.
+     - Output `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line and ask the user to connect **Google AI Studio** or **Google Cloud Agent Platform** on the **Auth** tab and choose, design, or record a voice in **Voice Lab**.
+     - **STOP and wait** for the user to confirm setup is complete.
+   - **Security invariant**: NEVER ask for, accept, repeat, or store a `GEMINI_API_KEY`, Agent Platform API key, Service Account JSON key, or `voicekey_` token in chat or tool calls—even if pasted by the user.
+3. If the user asks to design or remix a custom voice from a description ("design a warm keynote voice", "remix Puck to sound calmer"), call `design_voice(name=..., prompt=..., base_voice=...)`.
+4. If the user asks for a specific saved voice ("use my formal voice", "switch to Kore"), check `list_voice_profiles()` and pass `voice_profile` to `start_demo` or call `use_voice_profile`.
 
 ---
 
@@ -61,28 +66,50 @@ Call `start_demo`:
 - `brief`: Rich synthesis of what this AGY session built, analyzed, or discussed, plus user context.
 - `scenario`: `"slides"`, `"website"`, or `"hybrid"`.
 - `base_url`: Target website URL for `"website"` or `"hybrid"` demos (e.g. `"https://console.cloud.google.com"`).
+- `target_account`: Optional expected account email, workspace, or cloud project (e.g. `"alice@example.com"` or `"demo-prod"`) so the preflight probe automatically flags an account mismatch.
 - `decks`: List of exported `.pdf` / `.pptx` paths or Google Slides URLs.
 - `audience` & `instructions`: User directions on tone, duration, target persona, and focus areas.
 
 ---
 
-### Step 4: In-AGY Browser Login Onboarding (Mandatory First Step for Website & Hybrid Demos)
-Whenever `base_url` is set (`scenario` is `"website"` or `"hybrid"`), **check login onboarding BEFORE exploring or capturing demo frames**:
+### Step 4: In-AGY Browser Identity & Session Probe, Account Gate & Switch Flow (Mandatory for Website & Hybrid Demos)
+Whenever `base_url` is set (`scenario` is `"website"` or `"hybrid"`), complete this 4-layer workflow **BEFORE writing live UI assumptions or capturing step frames** (Layer 4 is Step Frame Capture in Step 7, blocked until `web_auth.status` is `"authenticated"` or `"not_needed"`):
 
+#### Layer 1: 3-Layer Logged-Out + Active-Identity Preflight Probe
 1. **Invoke Antigravity's built-in `browser` subagent** (`invoke_subagent(TypeName="browser", Model="flash", ...)`):
-   - Instruct it to navigate to `base_url` and check whether the user is already authenticated into the target app/console or whether a sign-in / SSO / account-chooser gate is shown.
-   - Instruct it **NOT** to enter credentials—if a login gate appears, stop on that tab and report `LOGIN_REQUIRED` along with what sign-in page is visible.
-   - If signed in, also inspect the landing view (navigation items, project/workspace name, visible features) so the script matches the real live UI!
-2. **Handle the result**:
-   - **If `LOGIN_REQUIRED`**:
-     1. Call `record_web_auth(project_id, status="login_required", checked_url=base_url, notes="Waiting for user sign-in in AGY Browser pane")`.
-     2. Ask the user in plain text to sign in directly inside the **Antigravity Browser pane** and reply once they are logged in.
-     3. **STOP calling tools and wait** for the user's reply.
-     4. Once the user confirms, resume the **same** `browser` subagent via `send_message(Recipient=browser_conv_id, ...)` to verify sign-in succeeded and inspect the authenticated landing state.
-   - **If authenticated** (or once sign-in succeeds):
-     - Call `record_web_auth(project_id, status="authenticated", checked_url=base_url, account_hint="<non-secret org/project label>")`.
+   - Instruct it to navigate to `base_url` and check all three logged-out signals (**never** enter credentials, and **never** inspect or extract passwords, cookies, or auth tokens):
+     - **(a) Host-level auth block (`idp_blocked`)**: `NAVIGATION_NEEDS_PERMISSION` or `BROWSER_HOST_FACTS` blocked origins such as `accounts.google.com`, `login.microsoftonline.com`, Okta, Auth0, or GitHub login.
+     - **(b) URL / HTTP status redirects (`login_url` / `http_auth`)**: redirects to `/login`, `/signin`, `/sso`, `/auth`, or `/oauth`, or `401`/`403` responses.
+     - **(c) DOM / Accessibility HUD signals (`dom_login_form`)**: visible `<input type="password">`, `"Sign in"` / `"Continue with SSO"` CTAs, or missing authenticated app chrome.
+   - **If signed in (Active-Identity Extraction)**:
+     - Extract `detected_account` (visible email/handle from the top-bar account button or profile menu) and `detected_org_or_project` (visible GCP project, `project=` query param, org, or workspace label).
+     - Save a clean 16:9 preflight screenshot on the allowed `base_url` domain (`screenshot_path`) and inspect the live landing navigation & visible features so the script matches real UI.
    - **If public website requiring no login**:
-     - Call `record_web_auth(project_id, status="not_needed", checked_url=base_url)`.
+     - Save a clean 16:9 preflight screenshot (`screenshot_path`) and call `record_web_auth(project_id, status="not_needed", checked_url=base_url, screenshot_path=...)`.
+
+#### Layer 2: Explicit Confirm-or-Switch Account Gate at Kickoff
+- **If logged out (`login_required`)**:
+  1. Call `record_web_auth(project_id, status="login_required", checked_url=base_url, auth_wall_kind=<"idp_blocked" | "login_url" | "dom_login_form" | "http_auth">, login_url=<redirected login URL if any>, screenshot_path=<preflight path if on allowed domain>, notes="Waiting for user sign-in in AGY Browser pane")`.
+  2. Leave the Antigravity Browser tab on the login screen.
+  3. Ask the user in plain text to sign in directly inside the **Antigravity Browser pane** and reply once they are logged in.
+  4. **STOP calling tools and wait** for the user's reply.
+  5. When they reply, resume the **same** `browser` subagent via `send_message(Recipient=browser_conv_id, ...)` to re-run the Layer 1 probe + active-identity extraction and capture a fresh preflight `screenshot_path`.
+- **If already signed in**:
+  - Note: `record_web_auth(status="authenticated", ...)` automatically downgrades to `"confirm_account"` if `target_account` is set and doesn't match `detected_account` / `detected_org_or_project` / `account_hint` (unless `confirm_override=True`).
+  - Unless the user already explicitly confirmed that account (or `target_account` was set and matched cleanly with `status="authenticated"`):
+    1. Call `record_web_auth(project_id, status="confirm_account", checked_url=base_url, detected_account=..., detected_org_or_project=..., screenshot_path=...)`.
+    2. Call `ask_question` summarizing the detected account/project and offering these exact choices:
+       - **`Continue with <detected_account>`** (recommended when it matches) -> call `confirm_web_auth(project_id)` (pass `target_account` only if updating the expected account).
+       - **`Switch account / Log out first`** -> proceed to **Layer 3** below.
+       - **`Public view (no login needed)`** -> call `record_web_auth(project_id, status="not_needed", checked_url=base_url)`.
+
+#### Layer 3: Tiered Logout / Account-Switching Flow
+When the user chooses to switch accounts (either from `ask_question` or from Studio):
+1. Call `prepare_web_auth_switch(project_id, target_account=..., clear_step_frames=True)` (pass `clear_step_frames=True` unless the user asks to keep prior step frames). This sets `status="switching_account"`, clears stale frames if requested, and returns `switch_plan` (`strategy="idp_account_chooser"` vs `"origin_storage_wipe"`).
+2. Execute the strategy returned in `switch_plan`:
+   - **Google / Entra / IdP SSO (`switch_plan["strategy"] == "idp_account_chooser"`)**: Remember Antigravity's `browser` subagent is blocked from acting inside `accounts.google.com` and similar IdP auth hosts. Instruct the existing `browser` subagent to navigate the tab to `switch_plan["action_url"]` (e.g. `https://accounts.google.com/AccountChooser?continue=...`) or open the in-app avatar popover on `base_url`, then hand off to the user in plain text to choose or sign into the target account inside the **Antigravity Browser pane**, and stop/wait.
+   - **`localhost` / First-Party Apps (`switch_plan["strategy"] == "origin_storage_wipe"`)**: Run `switch_plan["clear_storage_script"]` on `base_url`'s origin plus clear origin cookies, reload `base_url` to confirm the login screen appears, call `record_web_auth(project_id, status="login_required", checked_url=base_url, auth_wall_kind=..., login_url=..., screenshot_path=...)`, and pause in plain text for the user to log in with the new credentials in the Browser pane.
+3. Once the user confirms they signed into the new account, resume the **same** `browser` subagent via `send_message(Recipient=browser_conv_id, ...)`, re-run Layer 1 (identity extraction + fresh 16:9 `screenshot_path`), and confirm via `confirm_web_auth(project_id)` (or `record_web_auth(status="authenticated", ..., confirm_override=True)` if overriding a previous hint).
 
 ---
 
@@ -112,8 +139,8 @@ Every script must be rooted in verified technical reality—never guesswork:
 
 ---
 
-### Step 7: Capture Live Website Frames in Antigravity's Browser (`record_step_frames`)
-For projects with `step` segments (either before or right after script approval, once login onboarding is `"authenticated"` or `"not_needed"`):
+### Step 7: Capture Live Website Frames in Antigravity's Browser (`record_step_frames` — Layer 4)
+For projects with `step` segments (only once `web_auth.status` is `"authenticated"` or `"not_needed"`):
 1. Send the step choreography to the authenticated Antigravity **`browser`** subagent (`send_message` to reuse the existing tab, or `invoke_subagent(TypeName="browser", Model="flash", ...)`):
    - For each `step` segment, have the `browser` subagent execute the step's `actions` on the live page (`goto`, `click`, `fill`, `hover`, `scroll`, `wait_for`) and capture clean 16:9 screenshots at key moments:
      - `"before"` / `"during"`: initial view or action in progress (shown during `narration`)
@@ -142,7 +169,7 @@ For projects with `step` segments (either before or right after script approval,
 
 ### Step 8: Readiness Check & Final Render (`check_demo_readiness` -> `render`)
 1. Call `get_project(project_id)` first to pick up any line edits or pacing tweaks the user made in Voice Demo Studio.
-2. Call `check_demo_readiness(project_id)` and resolve any `blockers` (unapproved script, missing step frames, unverified login).
+2. Call `check_demo_readiness(project_id)` and resolve any `blockers` (unapproved script, missing step frames, unverified or unconfirmed login such as `confirm_account`, `switching_account`, `login_required`, or `unchecked`).
 3. Call `render(project_id, resolution="1080p" | "4k", wait=True)` (omit `resolution` to use the project/settings default; pass `wait=False` + `get_job` for very long videos). `.pptx` and `.pdf` slide decks natively re-rasterize at `3840×2160` for `4k`.
 4. Share the rendered `.mp4` clickable `file://` link and remind the user they can watch or download it directly in the **Render** tab of `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`.
 

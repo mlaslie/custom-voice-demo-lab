@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Literal
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -15,13 +14,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import agy_browser, audio_input, config, gdrive_store, gemini, jobs, pipeline, script, sources, store
-from .models import Project, ProjectResolution, ResearchItem, Resolution, Scenario, Segment
+from .models import Project, ProjectResolution, ResearchItem, Resolution, Scenario, Segment, WebAuth, WebAuthStatus
 
 STATIC = pathlib.Path(__file__).parent / "static"
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 _RECENT_DOWNLOADS: dict[tuple[str, int], pathlib.Path] = {}
 
-app = FastAPI(title="Voice Demo Lab", version="0.4.0")
+app = FastAPI(title="Voice Demo Lab", version="0.8.0")
 
 
 @app.middleware("http")
@@ -72,7 +71,12 @@ async def gemini_error(_, e: gemini.GeminiError):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "app": "demolab", "version": "0.4.0"}
+    return {"ok": True, "app": "demolab", "version": "0.8.0"}
+
+
+@app.get("/api/gcp/adc-status")
+def gcp_adc_status():
+    return config.inspect_adc()
 
 
 @app.get("/api/settings")
@@ -100,24 +104,94 @@ def choose_output_dir():
     return {"canceled": chosen is None, "path": str(chosen) if chosen else ""}
 
 
-# ---- API keys, voices and voice profiles ---------------------------------------------------------
-# Keys arrive only here, from the local Studio UI, and go straight to the OS keychain. Nothing returns them.
+# ---- Credentials (AI Studio & Google Cloud Agent Platform), voices and voice profiles -----------
+# Secrets arrive only here from the local Studio UI and go straight to the OS keychain. Nothing returns them.
 
 class KeyIn(BaseModel):
     name: str = ""
-    key: str
+    provider: str = "aistudio"          # "aistudio" | "agent_platform"
+    auth_mode: config.AuthMode = "api_key"
+    key: str = ""
+    project_id: str = ""
+    location: str = "global"
+    quota_project_id: str = ""
+    service_account_json: str = ""
 
 
 @app.post("/api/keys")
+@app.post("/api/credentials")
 def add_key(k: KeyIn):
-    value = k.key.strip()
-    if len(value) < 20 or any(c.isspace() for c in value):
-        raise ValueError("That does not look like a Gemini API key.")
-    voices = gemini.list_voices(value)      # proves the key works before it is saved
-    key = config.add_key(k.name, value)
+    prov = config.normalize_provider(k.provider)
+    loc = (k.location or "global").strip() or "global"
+    qp = k.quota_project_id.strip()
+
+    if prov == "aistudio":
+        value = k.key.strip()
+        if len(value) < 20 or any(c.isspace() for c in value):
+            raise ValueError("That does not look like a Gemini API key.")
+        probe = config.AuthTarget(provider="aistudio", auth_mode="api_key", api_key=value)
+        sa_raw = ""
+    else:
+        mode: config.AuthMode = "express_key" if k.auth_mode == "api_key" else k.auth_mode
+        if mode == "express_key":
+            value = k.key.strip()
+            if len(value) < 16 or any(c.isspace() for c in value):
+                raise ValueError("That does not look like an Agent Platform API key.")
+            probe = config.AuthTarget(
+                provider="agent_platform",
+                auth_mode="express_key",
+                api_key=value,
+                project_id=k.project_id.strip(),
+                location=loc,
+                quota_project_id=qp,
+            )
+            sa_raw = ""
+        elif mode == "service_account":
+            value = ""
+            sa_raw = k.service_account_json.strip()
+            info = config.parse_service_account_json(sa_raw)
+            proj = k.project_id.strip() or str(info.get("project_id") or "").strip()
+            if not proj:
+                raise ValueError("Google Cloud project ID is required for Service Account authentication.")
+            probe = config.AuthTarget(
+                provider="agent_platform",
+                auth_mode="service_account",
+                project_id=proj,
+                location=loc,
+                quota_project_id=qp,
+                service_account_json=sa_raw,
+            )
+        elif mode == "adc":
+            value = ""
+            sa_raw = ""
+            proj = k.project_id.strip() or str(config.inspect_adc().get("default_project") or "").strip()
+            if not proj:
+                raise ValueError("Google Cloud project ID is required for Application Default Credentials.")
+            probe = config.AuthTarget(
+                provider="agent_platform",
+                auth_mode="adc",
+                project_id=proj,
+                location=loc,
+                quota_project_id=qp,
+            )
+        else:
+            raise ValueError(f"Unsupported auth_mode {mode!r}.")
+
+    voices = gemini.list_voices(probe)      # proves the credential works before it is saved
+    saved = config.add_key(
+        k.name,
+        value,
+        provider=prov,
+        auth_mode=probe.auth_mode,
+        project_id=probe.project_id,
+        location=probe.location,
+        quota_project_id=probe.quota_project_id,
+        service_account_json=sa_raw,
+    )
     return {
-        "key": key,
+        "key": saved,
         "custom_voices": sum(v["kind"] == "custom" for v in voices),
+        "standard_voices": sum(v["kind"] == "standard" for v in voices),
         "settings": config.public_settings(),
     }
 
@@ -131,9 +205,9 @@ def delete_key(kid: str):
 @app.post("/api/keys/{kid}/verify")
 def verify_key(kid: str):
     config.load().key(kid)
-    key_val = config.key_value(kid)
-    gemini.invalidate_voices_cache(key_val)
-    voices = gemini.list_voices(key_val)
+    auth = config.auth_for_key(kid)
+    gemini.invalidate_voices_cache(auth)
+    voices = gemini.list_voices(auth)
     return {
         "ok": True,
         "custom_voices": sum(v["kind"] == "custom" for v in voices),
@@ -145,7 +219,7 @@ def verify_key(kid: str):
 def key_voices(kid: str, locale: str = "", q: str = "", limit: int = 400):
     """Custom voices in full, standard voices filtered by locale ("" = multilingual) and search."""
     config.load().key(kid)
-    voices = gemini.list_voices(config.key_value(kid))
+    voices = gemini.list_voices(config.auth_for_key(kid))
     locales: dict[str, int] = {}
     for v in voices:
         if v["kind"] == "standard" and v["locale"]:
@@ -155,7 +229,7 @@ def key_voices(kid: str, locale: str = "", q: str = "", limit: int = 400):
         v for v in voices
         if v["kind"] == "standard"
         and (v["locale"] == locale or locale == "*")
-        and (not ql or ql in v["name"].lower() or ql in v["id"])
+        and (not ql or ql in v["name"].lower() or ql in v["id"].lower())
     ]
     return {
         "custom": [v for v in voices if v["kind"] == "custom"],
@@ -174,6 +248,7 @@ class ProfileIn(BaseModel):
     voice: str
     voice_name: str = ""
     kind: str = "custom"
+    voice_type: str = ""
     style: str = config.DEFAULT_STYLE
     activate: bool = True
 
@@ -184,7 +259,10 @@ def add_profile(b: ProfileIn):
 
     def add(s: config.Settings):
         s.key(b.key_id)
-        v = config.VoiceProfile(**b.model_dump(exclude={"activate"}))
+        payload = b.model_dump(exclude={"activate"})
+        if not payload.get("voice_type"):
+            payload["voice_type"] = "prebuilt" if b.kind == "standard" else "replicated"
+        v = config.VoiceProfile(**payload)
         s.profiles.append(v)
         if b.activate or not s.active_profile:
             s.active_profile = v.id
@@ -203,6 +281,7 @@ class ProfilePatch(BaseModel):
     voice: str | None = None
     voice_name: str | None = None
     kind: str | None = None
+    voice_type: str | None = None
     style: str | None = None
 
 
@@ -218,7 +297,7 @@ def patch_profile(vid: str, b: ProfilePatch):
         if "speed" in changes:
             changes["speed"] = config.clamp_speed(changes["speed"])
         if {"key_id", "voice"} & changes.keys():
-            changes.update(verified_at=0, verify_error="")
+            changes.update(verified_at=0, verify_error="", stateless=False)
             retest.append(vid)
         s.profiles[s.profiles.index(v)] = v.model_copy(update=changes)
 
@@ -251,6 +330,7 @@ class CustomVoiceCreateIn(BaseModel):
     style: str = config.DEFAULT_STYLE
     speed: float = 1.0
     activate: bool = True
+    store: bool = True
     source_audio_b64: str
     consent_audio_b64: str
 
@@ -259,14 +339,75 @@ class CustomVoiceCreateIn(BaseModel):
 def create_custom_voice(b: CustomVoiceCreateIn):
     s = config.load()
     s.key(b.key_id)
-    key_val = config.key_value(b.key_id)
+    auth = config.auth_for_key(b.key_id)
     src_bytes = _decode_audio_b64(b.source_audio_b64)
     consent_bytes = _decode_audio_b64(b.consent_audio_b64)
     created = gemini.create_custom_voice(
-        key_val,
+        auth,
         display_name=b.name,
         source_audio=src_bytes,
         consent_audio=consent_bytes,
+        model=s.tts_model,
+        store=b.store,
+    )
+    added: list[str] = []
+    is_stateless = bool(created.get("stateless"))
+    raw_voice_key = str(created.get("voice_key") or "")
+
+    def add(cfg: config.Settings):
+        cfg.key(b.key_id)
+        prof_id = config._id("vp_")
+        voice_ref = f"stateless:{prof_id}" if is_stateless else created["id"]
+        v = config.VoiceProfile(
+            id=prof_id,
+            name=b.name.strip() or created["name"],
+            description=b.description.strip(),
+            speed=b.speed,
+            key_id=b.key_id,
+            voice=voice_ref,
+            voice_name=created["name"],
+            kind="custom",
+            voice_type="stateless" if is_stateless else "replicated",
+            stateless=is_stateless,
+            expires_at=float(created.get("expires_at") or 0.0),
+            style=b.style or config.DEFAULT_STYLE,
+        )
+        cfg.profiles.append(v)
+        if b.activate or not cfg.active_profile:
+            cfg.active_profile = v.id
+        added.append(v.id)
+
+    config.mutate(add)
+    if is_stateless and raw_voice_key:
+        config.set_secret(config.voice_secret(added[0]), raw_voice_key)
+    pipeline.verify_profile(added[0])
+    public_voice = {k: v for k, v in created.items() if k != "voice_key"}
+    if is_stateless:
+        public_voice["id"] = f"stateless:{added[0]}"
+    return {"voice": public_voice, "settings": config.public_settings()}
+
+
+class CustomVoiceDesignIn(BaseModel):
+    key_id: str
+    name: str
+    prompt: str
+    base_voice: str = ""
+    description: str = ""
+    style: str = config.DEFAULT_STYLE
+    speed: float = 1.0
+    activate: bool = True
+
+
+@app.post("/api/custom-voices/design")
+def design_custom_voice(b: CustomVoiceDesignIn):
+    s = config.load()
+    s.key(b.key_id)
+    auth = config.auth_for_key(b.key_id)
+    created = gemini.design_custom_voice(
+        auth,
+        display_name=b.name,
+        prompt=b.prompt,
+        base_voice=b.base_voice,
         model=s.tts_model,
     )
     added: list[str] = []
@@ -281,6 +422,9 @@ def create_custom_voice(b: CustomVoiceCreateIn):
             voice=created["id"],
             voice_name=created["name"],
             kind="custom",
+            voice_type="prompted",
+            stateless=False,
+            expires_at=float(created.get("expires_at") or 0.0),
             style=b.style or config.DEFAULT_STYLE,
         )
         cfg.profiles.append(v)
@@ -309,8 +453,10 @@ def delete_profile(vid: str, delete_remote: bool = False):
         )
 
     config.mutate(drop)
-    if delete_remote and removed and removed[0].kind == "custom" and not any(remaining_same_voice):
-        gemini.delete_custom_voice(config.key_value(removed[0].key_id), removed[0].voice)
+    if removed and removed[0].stateless:
+        config.delete_secret(config.voice_secret(removed[0].id))
+    elif delete_remote and removed and removed[0].kind == "custom" and not any(remaining_same_voice):
+        gemini.delete_custom_voice(config.auth_for_key(removed[0].key_id), removed[0].voice)
     return config.public_settings()
 
 
@@ -390,6 +536,7 @@ class ProjectIn(BaseModel):
     instructions: str = ""
     resolution: ProjectResolution = ""
     profile_id: str = ""
+    target_account: str = ""
 
 
 def _render_size(file_path: str) -> int:
@@ -428,6 +575,7 @@ def list_projects():
             "sources": len(p.sources),
             "research_count": len(p.research),
             "web_auth_status": p.web_auth.status,
+            "web_auth_account": p.web_auth.detected_account or p.web_auth.account_hint,
         }
         for p in store.list_projects()
     ]
@@ -436,8 +584,11 @@ def list_projects():
 @app.post("/api/projects")
 def create_project(b: ProjectIn):
     data = b.model_dump(exclude_none=True)
+    target_acct = str(data.pop("target_account", "") or "").strip()
     if "scenario" not in data:
         data["scenario"] = "website" if b.base_url.strip() else "slides"
+    if target_acct:
+        data["web_auth"] = WebAuth(target_account=target_acct)
     return store.create(**data)
 
 
@@ -584,9 +735,27 @@ def approve(pid: str, b: ApproveIn):
 # ---- In-AGY Browser login onboarding, captured frames & readiness -------------------------------
 
 class WebAuthIn(BaseModel):
-    status: Literal["unchecked", "authenticated", "login_required", "not_needed"]
+    status: WebAuthStatus
     checked_url: str = ""
     account_hint: str = ""
+    detected_account: str = ""
+    detected_org_or_project: str = ""
+    target_account: str | None = None
+    auth_wall_kind: str = ""
+    login_url: str = ""
+    screenshot_path: str = ""
+    clear_step_frames: bool = False
+    confirm_override: bool = False
+    notes: str = ""
+
+
+class ConfirmWebAuthIn(BaseModel):
+    target_account: str = ""
+
+
+class SwitchWebAuthIn(BaseModel):
+    target_account: str = ""
+    clear_step_frames: bool = True
     notes: str = ""
 
 
@@ -597,13 +766,46 @@ def set_web_auth(pid: str, b: WebAuthIn):
         status=b.status,
         checked_url=b.checked_url,
         account_hint=b.account_hint,
+        detected_account=b.detected_account,
+        detected_org_or_project=b.detected_org_or_project,
+        target_account=b.target_account,
+        auth_wall_kind=b.auth_wall_kind,
+        login_url=b.login_url,
+        screenshot_path=b.screenshot_path,
+        clear_step_frames=b.clear_step_frames,
+        confirm_override=b.confirm_override,
         notes=b.notes,
     )
 
 
+@app.post("/api/projects/{pid}/web-auth/confirm")
+def confirm_web_auth(pid: str, b: ConfirmWebAuthIn = Body(default=ConfirmWebAuthIn())):
+    return agy_browser.confirm_web_auth(pid, target_account=b.target_account)
+
+
+@app.post("/api/projects/{pid}/web-auth/switch")
+def switch_web_auth(pid: str, b: SwitchWebAuthIn = Body(default=SwitchWebAuthIn())):
+    project, switch_plan = agy_browser.switch_web_auth(
+        pid,
+        target_account=b.target_account,
+        clear_step_frames=b.clear_step_frames,
+        notes=b.notes,
+    )
+    return {"project": project, "switch_plan": switch_plan}
+
+
+@app.get("/api/projects/{pid}/web-auth/plan")
+def web_auth_plan(pid: str):
+    p = store.get(pid)
+    return {
+        "switch_plan": agy_browser.build_auth_switch_plan(p.base_url, p.web_auth.target_account),
+        "probe_heuristics": agy_browser.PROBE_HEURISTICS,
+    }
+
+
 @app.delete("/api/projects/{pid}/login")
-def reset_web_auth(pid: str):
-    return agy_browser.record_web_auth(pid, status="unchecked", notes="Reset in Studio")
+def reset_web_auth(pid: str, clear_target: bool = False):
+    return agy_browser.reset_web_auth(pid, clear_target=clear_target)
 
 
 class StepFramesIn(BaseModel):

@@ -9,9 +9,13 @@ import {
   Layers,
   Play,
   Presentation,
+  RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -62,6 +66,52 @@ function formatDuration(secs: number): string {
 function formatMiB(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function renderWebAuthBadge(p: ProjectSummary) {
+  if (p.scenario !== "website" && p.scenario !== "hybrid" && !p.base_url) return null;
+  const st = p.web_auth_status;
+  if (st === "confirm_account") {
+    return (
+      <Link to={`/projects/${p.id}?tab=rehearse`} className="inline-flex max-w-full hover:opacity-85" title="Confirm browser account">
+        <Badge tone="amber">
+          <UserCheck className="size-3 shrink-0" aria-hidden="true" />
+          <span className="max-w-44 truncate">Confirm{p.web_auth_account ? ` · ${p.web_auth_account}` : " Account"}</span>
+        </Badge>
+      </Link>
+    );
+  }
+  if (st === "login_required") {
+    return (
+      <Link to={`/projects/${p.id}?tab=rehearse`} className="inline-flex hover:opacity-85" title="Sign in inside AGY Browser">
+        <Badge tone="amber">
+          <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />
+          Sign-In Needed
+        </Badge>
+      </Link>
+    );
+  }
+  if (st === "switching_account") {
+    return (
+      <Link to={`/projects/${p.id}?tab=rehearse`} className="inline-flex hover:opacity-85" title="Account switch in progress">
+        <Badge tone="amber">
+          <RefreshCw className="size-3 shrink-0" aria-hidden="true" />
+          Switching Account
+        </Badge>
+      </Link>
+    );
+  }
+  if (st === "authenticated" && p.web_auth_account) {
+    return (
+      <Link to={`/projects/${p.id}?tab=rehearse`} className="inline-flex max-w-full hover:opacity-85" title="Active browser session">
+        <Badge tone="green">
+          <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
+          <span className="max-w-44 truncate">Signed In · {p.web_auth_account}</span>
+        </Badge>
+      </Link>
+    );
+  }
+  return null;
 }
 
 export default function Projects({ settings }: { settings: Settings | null }) {
@@ -258,7 +308,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
           <div className="flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0" />
             <span>
-              Add an AI Studio API key in{" "}
+              Connect Google AI Studio or Google Cloud Agent Platform in{" "}
               <Link className="font-semibold underline" to="/auth">
                 Auth
               </Link>{" "}
@@ -444,15 +494,16 @@ export default function Projects({ settings }: { settings: Settings | null }) {
               )}
 
               <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-zinc-500">
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {p.script_approved ? <Badge tone="green">Approved</Badge> : p.segments ? <Badge tone="amber">In review</Badge> : <Badge>Draft</Badge>}
-                  <span className="inline-flex items-center gap-1"><Layers className="size-3.5" />{p.segments}</span>
+                  {renderWebAuthBadge(p)}
+                  <span className="inline-flex items-center gap-1"><Layers className="size-3.5" aria-hidden="true" />{p.segments}</span>
                   {p.research_count > 0 && (
                     <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                      <BookOpenCheck className="size-3.5" />{p.research_count}
+                      <BookOpenCheck className="size-3.5" aria-hidden="true" />{p.research_count}
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1"><Film className="size-3.5" />{p.renders}</span>
+                  <span className="inline-flex items-center gap-1"><Film className="size-3.5" aria-hidden="true" />{p.renders}</span>
                 </div>
                 <Link
                   to={`/projects/${p.id}`}

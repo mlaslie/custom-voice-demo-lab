@@ -1,8 +1,8 @@
 # Voice Demo Lab
 
-Automate research-grounded, **1080p (`1920×1080`) and 4K (`3840×2160`)** narrated demo and overview videos from **slides** or **live websites** — orchestrated end-to-end as a plugin inside **Google Antigravity** (primary) and compatible with **Claude Code**, voiced in **your custom Gemini TTS voice** or any standard Gemini voice.
+Automate research-grounded, **1080p (`1920×1080`) and 4K (`3840×2160`)** narrated demo and overview videos from **slides** or **live websites** — orchestrated end-to-end as a plugin inside **Google Antigravity** (primary) and compatible with **Claude Code**, voiced in **your custom `gemini-3.8-flash-tts` voice** (replicated or prompt-designed) or any standard Gemini catalog voice across **Google AI Studio** and **Google Cloud Agent Platform**.
 
-> **Plugin-Only Architecture (`v0.7.0`)**: Voice Demo Lab runs strictly as an AI coding-environment plugin (MCP server + Antigravity Sidecar Studio panel + research subagent + skill) — with zero standalone CLI commands and zero external Playwright browser windows.
+> **Plugin-Only Architecture (`v0.8.0`)**: Voice Demo Lab runs strictly as an AI coding-environment plugin (MCP server + Antigravity Sidecar Studio panel + research subagent + skill) — with zero standalone CLI commands and zero external Playwright browser windows.
 
 ---
 
@@ -29,7 +29,10 @@ Before drafting narration, `demo-researcher` verifies slide claims, product capa
 ![Voice Demo Studio — Grounded Research and Script Tab](docs/screenshots/studio-script-tab.png)
 
 ### 2. 100% In-Antigravity Browser Onboarding & Frame Capture
-Website and hybrid demos run exclusively inside Antigravity's built-in browser. Studio tracks sign-in onboarding status and previews captured `before`, `during`, and `result` **1080p and HiDPI 4K-ready** frames, action choreography, spotlight highlights, and fast-forward wait banners.
+Website and hybrid demos run exclusively inside Antigravity's built-in browser with a complete preflight identity and session workflow before any step frames are recorded:
+- **First-Time Sign-In Detection**: A 3-layer preflight probe checks blocked IdP auth origins (`accounts.google.com`, `login.microsoftonline.com`, Okta, Auth0, GitHub), login/SSO URL redirects, and DOM password/SSO forms, pausing cleanly on the login page inside the Antigravity Browser pane whenever sign-in is required.
+- **Active-Account Confirm/Switch Gate & Preflight Snapshot**: When an active session is detected, Antigravity extracts the visible account and project/org label, saves a clean 16:9 preflight snapshot right inside Studio, and prompts you (either via chat or Studio's **Confirm & Use Account** / **Expected account** gate) to verify or switch before recording frames.
+- **Tiered Logout & AccountChooser Switching**: Choosing **Switch Account** automatically picks the right logout strategy—routing IdP/SSO consoles through Google `AccountChooser` (or Entra logout) inside the Browser pane, or wiping origin storage and cookies on `localhost`/first-party apps (with optional cleanup of stale step frames)—while Studio previews captured `before`, `during`, and `result` **1080p and HiDPI 4K-ready** frames, action choreography, spotlight highlights, and fast-forward wait banners.
 
 ![Voice Demo Studio — In-AGY Browser Onboarding and Step Frames](docs/screenshots/studio-browser-tab.png)
 
@@ -61,7 +64,9 @@ Voice Demo Lab includes a built-in `.pptx` renderer ([`demolab/pptx_render.py`](
   ```bash
   brew install uv ffmpeg
   ```
-- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey) (to use a custom voice, create the key in the same AI Studio project that owns the voice).
+- **Either** of the following Gemini providers (or both side-by-side):
+  - **Google Cloud Agent Platform**: Authenticate with **Application Default Credentials** (`gcloud auth application-default login` or Workload Identity), an OS-keychain-stored **Service Account JSON** key, or an **Agent Platform API key** (`aiplatform.googleapis.com` enabled with `roles/aiplatform.user`). Supports `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, custom voice replication (`voice_…` & stateless `voicekey_…`), and Voice Design/Remix (`global` Voices API routing handled automatically).
+  - **Google AI Studio**: A Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (to use a stored custom voice, create the key in the same AI Studio project that owns the voice).
 - Optional:
   - **Google Slides / Google Drive plugins** in Antigravity (`gslides` for native Google Slides export; `gdrive` for graphical Drive uploads).
   - PowerPoint (`.pptx`), `.pdf`, and exported Google Slides decks all render natively at `1920×1080` (`1080p`) or `3840×2160` (`4K`) in pure Python (`demolab/pptx_render.py` + `resvg-py` + `pypdfium2`) with no LibreOffice or Keynote required.
@@ -105,9 +110,14 @@ claude plugin install custom-voice-demo-lab@voice-demo-lab
 
 On first use, Antigravity surfaces the **Voice Demo Studio** pill in chat with a 4-tab layout (**Projects**, **Voice Lab**, **Auth**, and **Settings**):
 
-1. **Add your Gemini API key** on the **Auth** tab — saved directly to your OS keychain (`keyring`), verifiable in place, and never passed through chat or MCP tool arguments.
-2. **Select or record a voice** on the **Voice Lab** tab — choose from over 2,100 standard Gemini voices across 39 locales, pick an existing custom voice, or create a new custom voice right inside Studio using the local-system recording device selector, the live circular HAL 9000 voice meter, a 20s+ reference calibration sample, and the spoken consent statement.
-3. **Configure defaults** on the **Settings** tab — set your default narrator voice, delivery style, pace, output folder, resolution (`1080p` or `4K`), target audience, and Gemini TTS model.
+1. **Connect your provider** on the **Auth** tab:
+   - **Google Cloud Agent Platform**: Connect via **Application Default Credentials (ADC)** (with automatic local `gcloud` project discovery and `x-goog-user-project` quota header binding), upload/paste a **Service Account JSON** key, or add an **Agent Platform API Key** (Express Mode). You can also run headless via `GOOGLE_GENAI_USE_VERTEXAI=1` and `GOOGLE_CLOUD_PROJECT=<id>`.
+   - **Google AI Studio**: Add one or more Gemini API keys saved directly to your OS keychain (`keyring`).
+2. **Create, design, or pair a voice** on the **Voice Lab** tab:
+   - **Replicate Voice (`gemini-3.8-flash-tts`)**: Record right inside Studio using the local OS microphone selector, the live circular HAL 9000 voice meter, a 20s+ calibration sample, and the spoken consent statement — choosing either persistent project storage (`voice_…`) or a 7-day zero-server-retention **stateless key** (`voicekey_…` encrypted in your OS keychain).
+   - **Design / Remix Voice (`gemini-3.8-flash-tts`)**: Generate a brand-new custom voice from a natural-language persona prompt, or remix an existing prebuilt/custom `base_voice`.
+   - **Pair Existing Voice**: Browse your project's custom voices and over 2,100 standard Gemini catalog voices across 39+ locales.
+3. **Configure defaults** on the **Settings** tab — set your default narrator voice, delivery style, pace, output folder, resolution (`1080p` or `4K`), target audience, and TTS model (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`).
 
 ---
 
@@ -124,7 +134,7 @@ On first use, Antigravity surfaces the **Voice Demo Studio** pill in chat with a
 ## Privacy & Security
 
 - **100% Local Execution**: Runs locally on `127.0.0.1` protected by DNS-rebinding, `Origin`, and Antigravity `X-Sidecar-Token` verification.
-- **Keychain-Only API Keys**: Gemini API keys are stored exclusively in your OS keychain (`demolab` service); tools and UI responses expose only the key label and last four characters.
+- **Keychain-Only Secrets**: AI Studio API keys, Agent Platform Express API keys, Service Account JSON keys, and stateless `voicekey_` voice tokens are stored exclusively in your OS keychain (`demolab` service); tools and UI responses expose only non-secret labels, project IDs, and key hints.
 - **In-Browser Authentication**: Live website sessions stay inside your own Antigravity Browser pane — credentials and cookies are never read or stored by Voice Demo Lab.
 
 ---

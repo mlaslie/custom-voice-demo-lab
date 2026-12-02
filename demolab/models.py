@@ -62,11 +62,27 @@ class ResearchItem(BaseModel):
     added_at: float = Field(default_factory=time.time)
 
 
+WebAuthStatus = Literal[
+    "unchecked",
+    "authenticated",
+    "confirm_account",
+    "login_required",
+    "switching_account",
+    "not_needed",
+]
+
+
 class WebAuth(BaseModel):
     """Authentication & onboarding status inside Antigravity's built-in browser."""
-    status: Literal["unchecked", "authenticated", "login_required", "not_needed"] = "unchecked"
+    status: WebAuthStatus = "unchecked"
     checked_url: str = ""
-    account_hint: str = ""     # non-secret display label (e.g. "GCP project demo-prod"), never credentials
+    account_hint: str = ""     # non-secret display label (e.g. "user@example.com · demo-prod"), never credentials
+    detected_account: str = ""
+    detected_org_or_project: str = ""
+    target_account: str = ""
+    auth_wall_kind: str = ""   # "" | "idp_blocked" | "login_url" | "dom_login_form" | "http_auth"
+    login_url: str = ""
+    preview_shot: str = ""     # filename under projects/<pid>/checks/, served at GET /api/projects/{pid}/checks/{preview_shot}
     notes: str = ""
     updated_at: float = 0
 

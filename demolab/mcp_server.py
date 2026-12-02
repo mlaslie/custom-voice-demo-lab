@@ -7,10 +7,12 @@ Plugin-only architecture:
      - In-AGY created slides + AGY session context + user instructions
      - User-provided slides (Google Slides URL/ID, `.pdf` + `.gslides.json`, or `.pptx`) + context + directions
      - Live website (e.g. `console.cloud.google.com`) + user context + instructions, orchestrated 100% in
-       Antigravity's built-in `browser` subagent with interactive login onboarding (`record_web_auth`) and
-       1080p step frame capture (`record_step_frames`).
+       Antigravity's built-in `browser` subagent with a 4-part login/identity preflight, confirm/switch gate
+       (`record_web_auth`, `confirm_web_auth`, `prepare_web_auth_switch`), and 1080p step frame capture
+       (`record_step_frames`).
   3. Studio Sidecar UI: surface `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` so the user
-     can review/approve scripts, preview voices, manage Gemini API keys in the OS keychain, and watch MP4s.
+     can review/approve scripts, preview voices, configure Google AI Studio or Google Cloud Agent Platform
+     credentials safely in the OS keychain, design/replicate custom `gemini-3.8-flash-tts` voices, and watch MP4s.
 """
 from __future__ import annotations
 
@@ -28,25 +30,39 @@ PLUGIN_PILL = "[Voice Demo Lab](customization://custom-voice-demo-lab)"
 
 mcp = MCPServer(
     "voice-demo-lab",
-    version="0.4.0",
+    version="0.8.0",
     instructions=(
-        "Voice Demo Lab is an Antigravity-first plugin for automating grounded, narrated 1080p demo/overview "
+        "Voice Demo Lab is an Antigravity-first plugin for automating grounded, narrated 1080p/4K demo/overview "
         "videos from slides (in-AGY or user-provided Google Slides / PDF / PPTX) and live websites, voiced in "
-        "the user's custom or standard Gemini TTS voice. "
+        "the user's custom or standard Gemini TTS voice (`gemini-3.8-flash-tts`) via either Google AI Studio or "
+        "Google Cloud Agent Platform (ADC, Service Account JSON, or Express API key). "
         "Workflow: "
-        "1) `get_settings()` — if `setup_needed` is true, call `open_studio(page='setup')`, give the user the "
-        f"{SIDECAR_PILL} pill in chat so they can add their Gemini API key and choose a voice in the side pane, "
-        "and wait (NEVER ask for, accept, or echo a Gemini API key in chat). "
-        "2) For website/hybrid demos (`base_url`), run login onboarding FIRST in Antigravity's built-in `browser` "
-        "subagent: check if the user is signed in at `base_url`; if a login screen appears, pause and ask the "
-        "user to sign in inside the Antigravity Browser pane, then resume and call `record_web_auth`. "
-        "3) `start_demo(...)` — attach slide decks and/or `base_url`. "
+        "1) `get_settings()` — if `setup_needed` is true, check `get_agent_platform_adc_status()` / "
+        "`connect_agent_platform_adc(...)` when the user wants Google Cloud Agent Platform via ADC, or call "
+        f"`open_studio(page='setup')` and share {SIDECAR_PILL} in chat so they can configure credentials and "
+        "choose/create a voice in the side pane (NEVER ask for, accept, or echo API keys or Service Account JSONs in chat). "
+        "2) `start_demo(..., target_account=...)` — attach slide decks and/or `base_url` (plus optional "
+        "`target_account` email/project/workspace hint). "
+        "3) For website/hybrid demos (`base_url`), run the 4-part Website Auth Probe, Account Gate & Switch "
+        "Flow BEFORE capturing step frames: "
+        "(a) Run the 3-layer preflight probe + active-identity extraction at `base_url` in Antigravity's `browser` "
+        "subagent (check host-level auth blocks, login/SSO URL redirects, and DOM/accessibility login forms; if "
+        "signed in, extract visible `detected_account`, `detected_org_or_project`, and a clean 16:9 preflight "
+        "`screenshot_path` — never inspect or extract passwords/tokens); "
+        "(b) Gate via `record_web_auth`: if logged out (`login_required`), leave the Browser tab on the login "
+        "page, ask the user in plain text to sign in in the Browser pane, and stop/wait; if signed in and "
+        "unconfirmed (or `target_account` mismatches), record `confirm_account` and prompt via `ask_question` to "
+        "confirm (`confirm_web_auth`), switch (`prepare_web_auth_switch`), or treat as public (`not_needed`); "
+        "(c) For account switches, `prepare_web_auth_switch` returns a `switch_plan` (`idp_account_chooser` for "
+        "Google/Entra/IdP SSO vs `origin_storage_wipe` for localhost/first-party apps) and clears stale step "
+        "frames when requested before pausing for user sign-in. "
         "4) Research reality first (delegate to `demo-researcher` or use `search_web` / docs / slides / browser) "
         "and persist verified sources via `save_research(...)`. "
         "5) Read `script_guide()`, call `write_script(...)`, surface the Studio sidecar pill in chat, and wait "
         "for user approval (`approve_script` only when explicitly approved). "
-        "6) For `step` segments, execute the walkthrough in Antigravity's `browser` subagent and save `before` / "
-        "`during` / `result` screenshots via `record_step_frames(...)`. "
+        "6) For `step` segments (once auth is `authenticated` or `not_needed`), execute the walkthrough in "
+        "Antigravity's `browser` subagent and save `before` / `during` / `result` screenshots via "
+        "`record_step_frames(...)`. "
         "7) Verify with `check_demo_readiness(...)` and run `render(...)`."
     ),
 )
@@ -134,7 +150,8 @@ def _job(j: dict) -> dict:
 @mcp.tool()
 def open_studio(project_id: str = "", open_browser: bool = False, page: str = "") -> dict:
     """Ensure the local Voice Demo Studio backend is running and return its Antigravity Sidecar pill + URL.
-    - `page`: `""` (project view or project list), `"setup"` (first-time Gemini API key + voice setup), or
+    - `page`: `""` (project view or project list), `"setup"` / `"auth"` (AI Studio or Google Cloud Agent Platform
+      authentication), `"voice-lab"` (custom voice replication, Voice Design/Remix, standard catalog), or
       `"settings"` (voice profiles, pacing, output folder).
     - `open_browser`: defaults to `False` because Voice Demo Studio runs inside Google Antigravity's sidecar
       auxiliary pane (`[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`). Pass `True` only if
@@ -142,7 +159,7 @@ def open_studio(project_id: str = "", open_browser: bool = False, page: str = ""
     base = client.ensure_server()
     url = (
         f"{base}/{page}"
-        if page in ("setup", "settings")
+        if page in ("setup", "auth", "voice-lab", "settings")
         else f"{base}/projects/{project_id}"
         if project_id
         else base
@@ -158,30 +175,147 @@ def open_studio(project_id: str = "", open_browser: bool = False, page: str = ""
     }
 
 
+def _cred_summary(k: dict) -> dict:
+    out = {
+        "id": k["id"],
+        "name": k["name"],
+        "provider": k.get("provider", "aistudio"),
+        "auth_mode": k.get("auth_mode", "api_key"),
+        "ends_with": k.get("hint", ""),
+    }
+    if k.get("project_id"):
+        out["project_id"] = k["project_id"]
+        out["location"] = k.get("location", "global")
+    if k.get("service_account_email"):
+        out["service_account_email"] = k["service_account_email"]
+    return out
+
+
 @mcp.tool(annotations=READ)
 def get_settings() -> dict:
-    """Setup state (`setup_needed`, `setup_url`, `sidecar_pill`), active voice profile, saved profiles,
-    saved key hints (never raw keys), TTS model, default resolution, and output directory."""
+    """Setup state (`setup_needed`, `active_provider`, `setup_url`, `sidecar_pill`), active voice profile,
+    saved profiles, saved credential summaries (never raw keys or Service Account JSONs), TTS model,
+    default resolution, and output directory."""
     st = client.call("GET", "/api/settings")
+    keys_by_id = {k["id"]: k for k in st["keys"]}
     return {
         **{k: st[k] for k in ("setup_needed", "tts_model", "output_dir", "audience", "fake_gemini")},
+        "active_provider": st.get("active_provider", ""),
         "default_resolution": st.get("default_resolution", "1080p"),
         "setup_url": f"{client.BASE}/setup",
         "sidecar_pill": SIDECAR_PILL,
-        "active_profile": _profile(st["active"]) if st["active"] else None,
-        "profiles": [_profile(v) for v in st["profiles"]],
-        "keys": [{"id": k["id"], "name": k["name"], "ends_with": k["hint"]} for k in st["keys"]],
+        "active_profile": _profile(st["active"], keys_by_id) if st["active"] else None,
+        "profiles": [_profile(v, keys_by_id) for v in st["profiles"]],
+        "keys": [_cred_summary(k) for k in st["keys"]],
     }
 
 
-def _profile(v: dict) -> dict:
+def _profile(v: dict, keys_by_id: dict[str, dict] | None = None) -> dict:
+    cred = (keys_by_id or {}).get(v.get("key_id", ""), {})
     return (
         {k: v[k] for k in ("id", "name", "description", "voice_name", "voice", "kind", "style", "speed")}
         | {
+            "voice_type": v.get("voice_type", "prebuilt" if v.get("kind") == "standard" else "replicated"),
+            "stateless": bool(v.get("stateless")),
+            "provider": cred.get("provider", "aistudio"),
             "verified": bool(v.get("verified_at")),
+            **({"expires_at": v["expires_at"]} if v.get("expires_at") else {}),
             **({"verify_error": v["verify_error"]} if v.get("verify_error") else {}),
         }
     )
+
+
+@mcp.tool(annotations=READ)
+def get_agent_platform_adc_status() -> dict:
+    """Inspect local Google Cloud Application Default Credentials (`gcloud` / Workload Identity) readiness
+    and discovered non-secret Google Cloud project IDs."""
+    return client.call("GET", "/api/gcp/adc-status")
+
+
+@mcp.tool()
+def connect_agent_platform_adc(
+    project_id: str,
+    location: str = "global",
+    name: str = "",
+    quota_project_id: str = "",
+) -> dict:
+    """Connect and verify a Google Cloud Agent Platform project using local Application Default Credentials
+    (`adc` — zero secrets passed in tool arguments). Custom voices on `gemini-3.8-flash-tts` automatically
+    route through `global`."""
+    r = client.call(
+        "POST",
+        "/api/keys",
+        json={
+            "name": name,
+            "provider": "agent_platform",
+            "auth_mode": "adc",
+            "project_id": project_id,
+            "location": location,
+            "quota_project_id": quota_project_id,
+        },
+        timeout=90,
+    )
+    return {
+        "credential": _cred_summary(r["key"]),
+        "custom_voices": r["custom_voices"],
+        "standard_voices": r.get("standard_voices", 0),
+        "sidecar_pill": SIDECAR_PILL,
+    }
+
+
+@mcp.tool()
+def design_voice(
+    name: str,
+    prompt: str,
+    base_voice: str = "",
+    credential: str = "",
+    description: str = "",
+    style: str = "",
+    speed: float = 1.0,
+    activate: bool = True,
+) -> dict:
+    """Create and verify a custom `gemini-3.8-flash-tts` voice via Voice Design or Voice Remix (`type='prompted'`)
+    using an already-saved AI Studio or Google Cloud Agent Platform credential.
+    - `prompt`: Natural-language description of vocal timbre, accent, age, and delivery (or relative edits when `base_voice` is set).
+    - `base_voice`: Optional prebuilt speaker name (e.g. `'Puck'`, `'Kore'`) or existing `voice_...` ID to remix."""
+    st = client.call("GET", "/api/settings")
+    if not st["keys"]:
+        raise ValueError(
+            f"No AI Studio or Agent Platform credentials saved yet. Configure one in {SIDECAR_PILL} (/auth) or call `connect_agent_platform_adc`."
+        )
+    chosen_kid = ""
+    if credential.strip():
+        want = credential.strip().lower()
+        hit = next(
+            (k for k in st["keys"] if want in (k["id"].lower(), k["name"].lower(), k.get("project_id", "").lower())),
+            None,
+        )
+        if not hit:
+            raise ValueError(f"No saved credential matching {credential!r}.")
+        chosen_kid = hit["id"]
+    elif st.get("active") and st["active"].get("key_id"):
+        chosen_kid = st["active"]["key_id"]
+    else:
+        chosen_kid = st["keys"][0]["id"]
+
+    body: dict = {
+        "key_id": chosen_kid,
+        "name": name,
+        "prompt": prompt,
+        "base_voice": base_voice,
+        "description": description,
+        "speed": speed,
+        "activate": activate,
+    }
+    if style.strip():
+        body["style"] = style.strip()
+    r = client.call("POST", "/api/custom-voices/design", json=body, timeout=180)
+    keys_by_id = {k["id"]: k for k in r["settings"]["keys"]}
+    return {
+        "voice": r["voice"],
+        "active_profile": _profile(r["settings"]["active"], keys_by_id) if r["settings"].get("active") else None,
+        "sidecar_pill": SIDECAR_PILL,
+    }
 
 
 @mcp.tool()
@@ -208,11 +342,13 @@ def update_settings(
 
 @mcp.tool(annotations=READ)
 def list_voice_profiles() -> dict:
-    """List saved voice profiles (each pairing an OS-keychain API key with a custom or standard Gemini TTS voice) and the active profile."""
+    """List saved voice profiles (each pairing an AI Studio or Agent Platform credential with a custom or standard Gemini TTS voice) and the active profile."""
     st = client.call("GET", "/api/settings")
+    keys_by_id = {k["id"]: k for k in st["keys"]}
     return {
         "active": st["active_profile"],
-        "profiles": [_profile(v) for v in st["profiles"]],
+        "active_provider": st.get("active_provider", ""),
+        "profiles": [_profile(v, keys_by_id) for v in st["profiles"]],
         "setup_needed": st["setup_needed"],
         "settings_url": f"{client.BASE}/settings",
         "sidecar_pill": SIDECAR_PILL,
@@ -281,6 +417,7 @@ def start_demo(
     gslides_jsons: list[str] | None = None,
     voice_profile: str = "",
     resolution: str = "",
+    target_account: str = "",
 ) -> dict:
     """Create a new automated demo video project in Google Antigravity (or Claude Code).
     Supports:
@@ -288,6 +425,9 @@ def start_demo(
     2) User-provided slides + context + directions (`scenario='slides'`, pass Google Slides URL, `.pdf`, or `.pptx` in `decks`)
     3) Live website + user context + instructions (`scenario='website'`, pass `base_url` e.g. `'https://console.cloud.google.com'`)
     4) Hybrid slides + live website (`scenario='hybrid'`, pass both `decks` and `base_url`)
+
+    Pass `target_account` when the user specifies an expected email, workspace, or cloud project so the
+    website preflight probe can verify whether the active browser session matches.
 
     Tip for Google Slides in Antigravity: run `gslides readonly export <ID> deck.pdf --format pdf` and
     `gslides readonly info <ID> --json > deck.gslides.json` in your shell first so both 1080p slide visuals
@@ -298,7 +438,11 @@ def start_demo(
             "setup_needed": True,
             "setup_url": f"{client.BASE}/setup",
             "sidecar_pill": SIDECAR_PILL,
-            "next": f"Include {SIDECAR_PILL} in your reply and ask the user to add their Gemini API key and choose a voice on the Setup page; call `start_demo` again once done.",
+            "next": (
+                f"Include {SIDECAR_PILL} in your reply so the user can configure AI Studio or Google Cloud Agent "
+                "Platform and choose a voice (or call `connect_agent_platform_adc` if they asked to use local ADC); "
+                "call `start_demo` again once done."
+            ),
         }
 
     inferred_scenario = scenario.strip().lower()
@@ -319,6 +463,8 @@ def start_demo(
         instructions=instructions,
         base_url=base_url,
     )
+    if target_account.strip():
+        body["target_account"] = target_account.strip()
     if resolution.strip():
         body["resolution"] = resolution.strip().lower()
     if voice_profile:
@@ -343,7 +489,9 @@ def start_demo(
         out["deck_problems"] = problems
     if base_url.strip():
         out["next"] = (
-            "1) Check login onboarding in Antigravity's `browser` subagent at `base_url` and call `record_web_auth`. "
+            "1) Run the Identity & Session Probe at `base_url` in Antigravity's `browser` subagent, call "
+            "`record_web_auth`, and complete the Confirm/Switch gate (`confirm_web_auth` or "
+            "`prepare_web_auth_switch` if switching/logged out) BEFORE capturing step frames. "
             "2) Research technical docs/blogs/slides (`demo-researcher`) and call `save_research`. "
             f"3) Read `script_guide`, call `write_script`, and share {SIDECAR_PILL} with the user."
         )
@@ -378,26 +526,89 @@ def save_research(
 @mcp.tool()
 def record_web_auth(
     project_id: str,
-    status: str,
+    status: str,  # "authenticated" | "confirm_account" | "login_required" | "switching_account" | "not_needed" | "unchecked"
     checked_url: str = "",
     account_hint: str = "",
+    detected_account: str = "",
+    detected_org_or_project: str = "",
+    target_account: str = "",
+    auth_wall_kind: str = "",
+    login_url: str = "",
+    screenshot_path: str = "",
+    clear_step_frames: bool = False,
+    confirm_override: bool = False,
     notes: str = "",
 ) -> dict:
-    """Record the outcome of the in-Antigravity browser login onboarding check for a website/hybrid demo.
-    - `status`: `"authenticated"` (signed in and ready), `"login_required"` (paused waiting for user to sign in
-      inside the Antigravity Browser pane), `"not_needed"` (public site requiring no login), or `"unchecked"`.
-    - `account_hint`: non-secret display label (e.g. `'Google Cloud Console — project demo-prod'`). Never pass passwords or tokens."""
+    """Record the outcome of the 3-layer browser login & active-identity preflight probe for a website/hybrid demo.
+    - `status`: `"authenticated"` (confirmed signed in), `"confirm_account"` (signed-in session detected; waiting
+      for user confirm/switch gate), `"login_required"` (paused waiting for user to sign in inside the Antigravity
+      Browser pane), `"switching_account"` (switching accounts via `prepare_web_auth_switch`), `"not_needed"` (public
+      site requiring no login), or `"unchecked"`.
+    - `detected_account`: visible email/handle extracted from the UI (never pass passwords, cookies, or tokens).
+    - `detected_org_or_project`: visible GCP project, workspace, or org label extracted from the UI.
+    - `target_account`: optional expected account/project; pass `""` on routine calls to preserve any previously
+      set `target_account`. If `target_account` mismatches when `status="authenticated"`, the backend auto-downgrades
+      to `"confirm_account"` unless `confirm_override=True`.
+    - `auth_wall_kind`: `"" | "idp_blocked" | "login_url" | "dom_login_form" | "http_auth"`.
+    - `login_url`: redirected login or IdP URL when a login gate is encountered.
+    - `screenshot_path`: local 16:9 preflight screenshot path on an allowed domain for Studio preview.
+    - `clear_step_frames`: set `True` to wipe stale step frames from an earlier account.
+    - `confirm_override`: set `True` only after the user confirms overriding a `target_account` mismatch."""
+    payload: dict = {
+        "status": status,
+        "checked_url": checked_url,
+        "account_hint": account_hint,
+        "detected_account": detected_account,
+        "detected_org_or_project": detected_org_or_project,
+        "target_account": target_account.strip() or None,
+        "auth_wall_kind": auth_wall_kind,
+        "login_url": login_url,
+        "screenshot_path": screenshot_path,
+        "clear_step_frames": clear_step_frames,
+        "confirm_override": confirm_override,
+        "notes": notes,
+    }
     p = client.call(
         "POST",
         f"/api/projects/{project_id}/web-auth",
+        json=payload,
+    )
+    return _summary(p)
+
+
+@mcp.tool()
+def confirm_web_auth(project_id: str, target_account: str = "") -> dict:
+    """Confirm the detected active browser account/session for a website or hybrid demo (`status='authenticated'`).
+    Pass `target_account` only to set or update the expected account; leave empty to keep the existing one."""
+    p = client.call(
+        "POST",
+        f"/api/projects/{project_id}/web-auth/confirm",
+        json={"target_account": target_account},
+    )
+    return _summary(p)
+
+
+@mcp.tool()
+def prepare_web_auth_switch(
+    project_id: str,
+    target_account: str = "",
+    clear_step_frames: bool = True,
+    notes: str = "",
+) -> dict:
+    """Prepare a tiered logout / account-switch plan (`idp_account_chooser` for Google/Entra/IdP SSO, or
+    `origin_storage_wipe` for localhost/first-party apps), optionally clearing stale step frames
+    (`clear_step_frames=True`), and set `web_auth.status='switching_account'`.
+    Returns the updated project summary plus `switch_plan`."""
+    res = client.call(
+        "POST",
+        f"/api/projects/{project_id}/web-auth/switch",
         json={
-            "status": status,
-            "checked_url": checked_url,
-            "account_hint": account_hint,
+            "target_account": target_account,
+            "clear_step_frames": clear_step_frames,
             "notes": notes,
         },
     )
-    return _summary(p)
+    return _summary(res["project"]) | {"switch_plan": res["switch_plan"]}
 
 
 @mcp.tool(annotations=READ)
@@ -525,7 +736,7 @@ def record_step_frames(
 @mcp.tool(annotations=READ)
 def check_demo_readiness(project_id: str) -> dict:
     """Check whether the project is ready to render: voice profile configured, script approved, grounded
-    research recorded, AGY browser login verified (for website/hybrid demos), and every `step` segment has frames."""
+    research recorded, AGY browser login & active account confirmed (for website/hybrid demos), and every `step` segment has frames."""
     return client.call("GET", f"/api/projects/{project_id}/readiness")
 
 

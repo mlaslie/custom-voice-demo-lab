@@ -10,10 +10,18 @@ import {
   Trash2,
   Upload,
   Volume2,
+  Wand2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type AudioInputDevice, type Settings, type Voice } from "../api";
+import {
+  api,
+  credentialProviderLabel,
+  credentialSummaryLabel,
+  type AudioInputDevice,
+  type Settings,
+  type Voice,
+} from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HalVoiceMeter, type RemoteMicTelemetry } from "../components/HalVoiceMeter";
 import { PacingControl } from "../components/PacingControl";
@@ -29,7 +37,29 @@ const CALIBRATION_SCRIPT =
 const DEFAULT_STYLE = "clear, warm, confident product-demo narrator; unhurried pace";
 const DEVICE_STORAGE_KEY = "demolab_audio_device_id";
 
+const DESIGN_PRESETS = [
+  {
+    label: "Warm Keynote Narrator",
+    prompt:
+      "A warm, articulate product keynote speaker in their late thirties with a clear neutral American accent, rich mid-range timbre, and composed confidence.",
+  },
+  {
+    label: "Measured British Documentary",
+    prompt:
+      "A calm, authoritative British technical narrator with smooth resonance, crisp diction, and measured audiobook-style pacing.",
+  },
+  {
+    label: "Energetic Cloud Architect",
+    prompt:
+      "An approachable, upbeat staff software engineer walking peers through a live cloud architecture demo with natural conversational warmth.",
+  },
+];
+
+const REMIX_BASE_SUGGESTIONS = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Zephyr"];
+
+type AddVoiceMode = "create" | "design" | "pair";
 type RecTarget = "consent" | "sample" | null;
+
 interface RecordedClip {
   b64: string;
   blob: Blob | null;
@@ -68,15 +98,24 @@ export default function VoiceLab({
   const [s, setS] = useState<Settings | null>(settings);
   const [msg, setMsg] = useState<{ tone: "red" | "blue"; text: string } | null>(null);
   const [busy, setBusy] = useState("");
-  const [mode, setMode] = useState<"create" | "pair">("create");
+  const [mode, setMode] = useState<AddVoiceMode>("create");
+  const modeTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // Create new custom voice state
+  // Shared add-voice state
   const [keyId, setKeyId] = useState(settings?.keys[0]?.id ?? "");
   const [voiceName, setVoiceName] = useState("");
   const [description, setDescription] = useState("");
+
+  // Replicate custom voice state
+  const [storeRemote, setStoreRemote] = useState(true);
   const [consentClip, setConsentClip] = useState<RecordedClip | null>(null);
   const [sampleClip, setSampleClip] = useState<RecordedClip | null>(null);
   const [playingTarget, setPlayingTarget] = useState<RecTarget>(null);
+
+  // Voice Design / Remix state
+  const [designPrompt, setDesignPrompt] = useState("");
+  const [baseVoice, setBaseVoice] = useState("");
+  const [designStyle, setDesignStyle] = useState(DEFAULT_STYLE);
 
   // Local OS recording device + live HAL 9000 telemetry
   const [audioDevices, setAudioDevices] = useState<AudioInputDevice[]>([]);
@@ -102,7 +141,11 @@ export default function VoiceLab({
   const [pairSpeed, setPairSpeed] = useState(1);
 
   // Delete confirmation modal state
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string; isCustom: boolean } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    name: string;
+    canDeleteRemote: boolean;
+  } | null>(null);
 
   const loadAudioDevices = async () => {
     setLoadingDevices(true);
@@ -129,10 +172,13 @@ export default function VoiceLab({
   };
 
   useEffect(() => {
-    api.settings().then((loaded) => {
-      setS(loaded);
-      onChange(loaded);
-    }).catch(() => {});
+    api
+      .settings()
+      .then((loaded) => {
+        setS(loaded);
+        onChange(loaded);
+      })
+      .catch(() => {});
     loadAudioDevices().catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -143,9 +189,10 @@ export default function VoiceLab({
   useEffect(() => {
     if (!s?.keys.length) return;
     if (!keyId || !s.keys.some((k) => k.id === keyId)) {
-      setKeyId(s.keys[0].id);
+      const preferred = s.active?.key_id && s.keys.some((k) => k.id === s.active?.key_id) ? s.active.key_id : s.keys[0].id;
+      setKeyId(preferred);
     }
-  }, [s?.keys, keyId]);
+  }, [s?.keys, s?.active, keyId]);
 
   const stopPolling = () => {
     if (pollingTimerRef.current !== null) {
@@ -378,7 +425,7 @@ export default function VoiceLab({
   const handleCreateCustomVoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!keyId) {
-      setMsg({ tone: "red", text: "Add an AI Studio key on the Auth tab first." });
+      setMsg({ tone: "red", text: "Add an AI Studio or Google Cloud Agent Platform connection on the Auth tab first." });
       return;
     }
     if (!voiceName.trim()) {
@@ -386,7 +433,10 @@ export default function VoiceLab({
       return;
     }
     if (!consentClip || !sampleClip) {
-      setMsg({ tone: "red", text: "Record (or upload) both the reference calibration sample and consent statement first." });
+      setMsg({
+        tone: "red",
+        text: "Record (or upload) both the reference calibration sample and consent statement first.",
+      });
       return;
     }
     await run("create-voice", async () => {
@@ -397,6 +447,7 @@ export default function VoiceLab({
         style: DEFAULT_STYLE,
         speed: 1.0,
         activate: true,
+        store: storeRemote,
         source_audio_b64: sampleClip.b64,
         consent_audio_b64: consentClip.b64,
       });
@@ -405,7 +456,49 @@ export default function VoiceLab({
       setDescription("");
       setConsentClip(null);
       setSampleClip(null);
-      setMsg({ tone: "blue", text: `Created and verified custom voice "${res.voice.name}".` });
+      setMsg({
+        tone: "blue",
+        text: storeRemote
+          ? `Created and verified custom voice "${res.voice.name}".`
+          : `Created and verified stateless custom voice "${res.voice.name}" (encrypted voicekey_ stored in OS keychain).`,
+      });
+    });
+  };
+
+  const handleDesignVoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!keyId) {
+      setMsg({ tone: "red", text: "Add an AI Studio or Google Cloud Agent Platform connection on the Auth tab first." });
+      return;
+    }
+    if (!voiceName.trim()) {
+      setMsg({ tone: "red", text: "Enter a name for your designed voice." });
+      return;
+    }
+    if (designPrompt.trim().length < 8) {
+      setMsg({ tone: "red", text: "Describe the voice persona, accent, timbre, or remix edits." });
+      return;
+    }
+    await run("design-voice", async () => {
+      const res = await api.designCustomVoice({
+        key_id: keyId,
+        name: voiceName.trim(),
+        prompt: designPrompt.trim(),
+        base_voice: baseVoice.trim(),
+        description: description.trim(),
+        style: designStyle,
+        speed: 1.0,
+        activate: true,
+      });
+      updateSettings(res.settings);
+      setVoiceName("");
+      setDescription("");
+      setDesignPrompt("");
+      setBaseVoice("");
+      setMsg({
+        tone: "blue",
+        text: `Designed and verified custom voice "${res.voice.name}" (${res.voice.id}).`,
+      });
     });
   };
 
@@ -420,6 +513,7 @@ export default function VoiceLab({
         voice: pickedVoice.id,
         voice_name: pickedVoice.name,
         kind: pickedVoice.kind,
+        voice_type: pickedVoice.voice_type,
         style: pairStyle,
         speed: pairSpeed,
         activate: true,
@@ -433,10 +527,30 @@ export default function VoiceLab({
   };
 
   if (!s) return null;
-  const keyHint = (id: string) => {
-    const k = s.keys.find((x) => x.id === id);
-    return k ? `${k.name} (••••${k.hint})` : "missing key";
+
+  const findCred = (id: string) => s.keys.find((x) => x.id === id) ?? null;
+  const modeItems: { key: AddVoiceMode; label: string; icon: typeof Mic }[] = [
+    { key: "create", label: "Replicate Voice", icon: Mic },
+    { key: "design", label: "Design / Remix Voice", icon: Wand2 },
+    { key: "pair", label: "Pair Existing Voice", icon: Sparkles },
+  ];
+
+  const onModeKeyDown = (idx: number, e: React.KeyboardEvent<HTMLButtonElement>) => {
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % modeItems.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + modeItems.length) % modeItems.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = modeItems.length - 1;
+    if (nextIdx !== -1) {
+      e.preventDefault();
+      setMode(modeItems[nextIdx].key);
+      modeTabRefs.current[nextIdx]?.focus();
+    }
   };
+
+  const storedCustomVoiceIds = s.profiles
+    .filter((p) => p.kind === "custom" && !p.stateless && p.voice.startsWith("voice_"))
+    .map((p) => p.voice);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -444,7 +558,7 @@ export default function VoiceLab({
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Voice Lab</h1>
           <p className="mt-0.5 text-xs text-zinc-500">
-            List, create, set default, and delete Gemini TTS custom and standard narrator voices.
+            Replicate, design, remix, preview, and manage <code>gemini-3.8-flash-tts</code> voices across Google AI Studio and Google Cloud Agent Platform.
           </p>
         </div>
         <span className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
@@ -452,11 +566,15 @@ export default function VoiceLab({
         </span>
       </div>
 
-      {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+      {msg && (
+        <div role="status" aria-live="polite">
+          <Alert tone={msg.tone}>{msg.text}</Alert>
+        </div>
+      )}
 
       {!s.keys.length && (
         <Alert tone="amber">
-          Add an AI Studio API key on the{" "}
+          Connect Google AI Studio or Google Cloud Agent Platform on the{" "}
           <Link to="/auth" className="font-semibold underline">
             Auth tab
           </Link>{" "}
@@ -471,27 +589,46 @@ export default function VoiceLab({
             <Volume2 className="size-4 text-brand-600" />
             Your Custom &amp; Saved Voices
           </h2>
-          <span className="text-xs text-zinc-500">Synced with AI Studio project</span>
+          <span className="text-xs text-zinc-500">AI Studio &amp; Agent Platform</span>
         </div>
 
         <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
           {!s.profiles.length && (
             <div className="p-5 text-xs text-zinc-500">
-              No voice profiles saved yet. Record a new custom voice or pair an existing one below.
+              No voice profiles saved yet. Replicate your voice, design a custom persona, or pair a catalog voice below.
             </div>
           )}
 
           {s.profiles.map((v) => {
             const isDefault = v.id === s.active_profile;
+            const cred = findCred(v.key_id);
+            const vtype = v.stateless ? "stateless" : v.voice_type || (v.kind === "standard" ? "prebuilt" : "replicated");
             return (
               <div key={v.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold">{v.name}</span>
-                    <Badge tone={v.kind === "custom" ? "violet" : "zinc"}>{v.kind}</Badge>
+                    <Badge
+                      tone={
+                        vtype === "prompted"
+                          ? "blue"
+                          : vtype === "stateless"
+                            ? "amber"
+                            : v.kind === "custom"
+                              ? "violet"
+                              : "zinc"
+                      }
+                    >
+                      {vtype === "prebuilt" ? "standard" : vtype}
+                    </Badge>
+                    {cred && (
+                      <Badge tone={cred.provider === "agent_platform" ? "blue" : "zinc"}>
+                        {cred.provider === "agent_platform" ? "Agent Platform" : "AI Studio"}
+                      </Badge>
+                    )}
                     <VerifyStatus profile={v} onChange={updateSettings} />
                     {isDefault ? (
-                      <Badge tone="blue">Default</Badge>
+                      <Badge tone="green">Default</Badge>
                     ) : (
                       <button
                         type="button"
@@ -503,21 +640,27 @@ export default function VoiceLab({
                     )}
                   </div>
                   <div className="truncate font-mono text-xs text-zinc-500">
-                    {v.voice} · {keyHint(v.key_id)}
+                    {v.stateless ? "voicekey_ (OS keychain)" : v.voice} · {credentialSummaryLabel(cred)}
+                    {v.stateless && v.expires_at
+                      ? ` · expires ${new Date(v.expires_at * 1000).toLocaleDateString()}`
+                      : ""}
                   </div>
-                  {v.description && (
-                    <p className="truncate text-xs text-zinc-500">{v.description}</p>
-                  )}
+                  {v.description && <p className="truncate text-xs text-zinc-500">{v.description}</p>}
                 </div>
 
                 <div className="flex items-center gap-1.5">
                   <VoiceButton text={SAMPLE} with={{ profile_id: v.id }} label="Play Sample" />
                   <Button
+                    type="button"
                     size="sm"
                     variant="danger"
                     title="Delete voice"
                     onClick={() =>
-                      setDeleteTarget({ id: v.id, name: v.name, isCustom: v.kind === "custom" })
+                      setDeleteTarget({
+                        id: v.id,
+                        name: v.name,
+                        canDeleteRemote: v.kind === "custom" && !v.stateless,
+                      })
                     }
                     icon={<Trash2 className="size-3.5" />}
                   >
@@ -530,292 +673,481 @@ export default function VoiceLab({
         </div>
       </section>
 
-      {/* Create New Custom Voice / Pair Existing Voice */}
-      <section className="card space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+      {/* Add Voice: Replicate / Design & Remix / Pair Existing */}
+      <section className="card overflow-hidden">
+        <div className="border-b border-zinc-200 px-4 pt-3.5 dark:border-zinc-800 sm:px-5">
+          <div className="pb-2">
             <h2 className="text-sm font-semibold">Add Voice</h2>
             <p className="text-xs text-zinc-500">
-              Record a new Gemini custom voice clone with live HAL 9000 telemetry or pair an existing AI Studio / standard voice.
+              Replicate a speaker with live HAL 9000 telemetry, design or remix a custom persona with{" "}
+              <code>gemini-3.8-flash-tts</code>, or pair an existing project/catalog voice.
             </p>
           </div>
-          <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
-            <button
-              type="button"
-              onClick={() => setMode("create")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                mode === "create"
-                  ? "bg-brand-600 text-white shadow-sm"
-                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-              }`}
-            >
-              <Mic className="size-3.5" /> Create Custom Voice
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("pair")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                mode === "pair"
-                  ? "bg-brand-600 text-white shadow-sm"
-                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-              }`}
-            >
-              <Sparkles className="size-3.5" /> Pair Existing Voice
-            </button>
+          <div role="tablist" aria-label="Voice creation modes" className="studio-tablist">
+            {modeItems.map((item, idx) => {
+              const Icon = item.icon;
+              const selected = mode === item.key;
+              return (
+                <button
+                  key={item.key}
+                  id={`voicelab-tab-${item.key}`}
+                  ref={(el) => {
+                    modeTabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setMode(item.key)}
+                  onKeyDown={(e) => onModeKeyDown(idx, e)}
+                  className="studio-tab"
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Voice profile name">
-            <input
-              className="input"
-              value={voiceName}
-              onChange={(e) => setVoiceName(e.target.value)}
-              placeholder={mode === "create" ? "e.g. Executive Keynote Voice" : pickedVoice?.name || "My narrator voice"}
-            />
-          </Field>
-          <Field label="Target AI Studio key">
-            <select
-              className="input"
-              value={keyId}
-              onChange={(e) => {
-                setKeyId(e.target.value);
-                setPickedVoice(null);
-              }}
-              disabled={!s.keys.length}
-            >
-              {!s.keys.length && <option value="">No AI Studio keys saved</option>}
-              {s.keys.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.name} (••••{k.hint})
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-
-        {mode === "create" ? (
-          <form onSubmit={handleCreateCustomVoice} className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Recording input device (local system)" hint="Captures directly from the chosen OS microphone.">
-                <div className="flex items-center gap-2">
-                  <select
-                    className="input"
-                    aria-label="Recording input device"
-                    value={selectedDeviceId}
-                    disabled={recTarget !== null || (!audioDevices.length && loadingDevices)}
-                    onChange={(e) => handleSelectDevice(e.target.value)}
-                  >
-                    {!audioDevices.length && <option value="">Detecting local microphones…</option>}
-                    {audioDevices.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                        {d.recommended ? " (Recommended)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => loadAudioDevices()}
-                    disabled={loadingDevices || recTarget !== null}
-                    title="Refresh local microphones"
-                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                  >
-                    <RefreshCw className={`size-3.5 ${loadingDevices ? "animate-spin" : ""}`} />
-                    Refresh
-                  </button>
-                </div>
-              </Field>
-
-              <Field label="When to use this voice (optional)" hint="Helps Antigravity decide automatically when to pick this voice.">
-                <input
-                  className="input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="e.g. executive product demos and release briefings"
-                />
-              </Field>
-            </div>
-
-            <div className="grid gap-3 md:grid-cols-2">
-              {/* Step 1: Reference calibration speech sample */}
-              <div className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold">1. Reference Calibration Sample</span>
-                    {sampleClip ? (
-                      sampleClip.secs > 0 && sampleClip.secs < 20 ? (
-                        <span className="font-medium text-amber-600 dark:text-amber-400">
-                          Recorded ({sampleClip.secs}s · 20s+ min recommended)
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-                          <CheckCircle2 className="size-3.5" /> Ready{sampleClip.secs ? ` (${sampleClip.secs}s)` : ""}
-                        </span>
-                      )
-                    ) : (
-                      <span className="text-zinc-500">Min 20s clear speech</span>
-                    )}
-                  </div>
-                  <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">“{CALIBRATION_SCRIPT}”</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={recTarget === "sample" ? "danger" : "secondary"}
-                    disabled={(recTarget !== null && recTarget !== "sample") || busy === "stop-capture"}
-                    onClick={() => (recTarget === "sample" ? stopRecording() : startRecording("sample"))}
-                    icon={recTarget === "sample" ? <Square className="size-3.5" /> : <Mic className="size-3.5" />}
-                  >
-                    {recTarget === "sample"
-                      ? `Stop (${recElapsed}s / 20s+)`
-                      : sampleClip
-                        ? "Re-record Sample"
-                        : "Record Sample"}
-                  </Button>
-                  {sampleClip?.blob && recTarget !== "sample" && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => togglePreviewClip("sample")}
-                      icon={playingTarget === "sample" ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
-                    >
-                      {playingTarget === "sample" ? "Stop" : "Play"}
-                    </Button>
-                  )}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
-                    <Upload className="size-3.5" />
-                    Upload WAV
-                    <input type="file" accept="audio/*" className="visually-hidden" onChange={handleFileUpload("sample")} />
-                  </label>
-                </div>
-              </div>
-
-              {/* Step 2: Consent recording */}
-              <div className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold">2. Consent Statement</span>
-                    {consentClip ? (
-                      <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-                        <CheckCircle2 className="size-3.5" /> Ready{consentClip.secs ? ` (${consentClip.secs}s)` : ""}
-                      </span>
-                    ) : (
-                      <span className="text-zinc-500">Required by Gemini</span>
-                    )}
-                  </div>
-                  <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">“{CONSENT_PHRASE}”</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={recTarget === "consent" ? "danger" : "secondary"}
-                    disabled={(recTarget !== null && recTarget !== "consent") || busy === "stop-capture"}
-                    onClick={() => (recTarget === "consent" ? stopRecording() : startRecording("consent"))}
-                    icon={recTarget === "consent" ? <Square className="size-3.5" /> : <Mic className="size-3.5" />}
-                  >
-                    {recTarget === "consent"
-                      ? `Stop (${recElapsed}s)`
-                      : consentClip
-                        ? "Re-record Consent"
-                        : "Record Consent"}
-                  </Button>
-                  {consentClip?.blob && recTarget !== "consent" && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => togglePreviewClip("consent")}
-                      icon={playingTarget === "consent" ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
-                    >
-                      {playingTarget === "consent" ? "Stop" : "Play"}
-                    </Button>
-                  )}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
-                    <Upload className="size-3.5" />
-                    Upload WAV
-                    <input type="file" accept="audio/*" className="visually-hidden" onChange={handleFileUpload("consent")} />
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Standalone circular HAL 9000 voice meter (zero background box) */}
-            <HalVoiceMeter
-              telemetry={liveTelemetry}
-              recording={recTarget !== null}
-              testingMic={testingMic}
-              onToggleTestMic={handleToggleTestMic}
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <p className="text-xs text-zinc-500">
-                Requires both the reference calibration sample (minimum 20s of clear speech) and the verbal consent statement without background echo.
-              </p>
-              <Button
-                type="submit"
-                variant="primary"
-                busy={busy === "create-voice"}
-                disabled={!s.keys.length || !voiceName.trim() || !consentClip || !sampleClip || recTarget !== null}
-                icon={<Plus className="size-4" />}
-              >
-                Create &amp; Save Custom Voice
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <form onSubmit={handlePairExisting} className="space-y-4">
-            {keyId ? (
-              <VoicePicker
-                keyId={keyId}
-                value={pickedVoice?.id ?? ""}
-                onPick={(v) => {
-                  setPickedVoice(v);
-                  if (!voiceName.trim()) setVoiceName(v.name);
-                }}
+        <div className="space-y-4 p-4 sm:p-5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Voice profile name *">
+              <input
+                name="voice_profile_name"
+                className="input"
+                value={voiceName}
+                onChange={(e) => setVoiceName(e.target.value)}
+                placeholder={
+                  mode === "create"
+                    ? "e.g. Executive Keynote Voice"
+                    : mode === "design"
+                      ? "e.g. Cloud Architecture Narrator"
+                      : pickedVoice?.name || "My narrator voice"
+                }
               />
-            ) : (
-              <Alert tone="blue">Add an AI Studio key in the Auth tab first to browse its voices.</Alert>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="When to use this voice">
-                <input
-                  className="input"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Optional description for agents"
-                />
-              </Field>
-              <Field label="Delivery style">
-                <input className="input" value={pairStyle} onChange={(e) => setPairStyle(e.target.value)} />
-              </Field>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              {pickedVoice && (
-                <PacingControl
-                  value={pairSpeed}
-                  onChange={setPairSpeed}
-                  with={{ key_id: keyId, voice: pickedVoice.id, style: pairStyle }}
-                />
-              )}
-              <Button
-                type="submit"
-                variant="primary"
-                className="ml-auto"
-                busy={busy === "pair-voice"}
-                disabled={!keyId || !pickedVoice}
-                icon={<Plus className="size-4" />}
+            </Field>
+            <Field label="Target credential / project">
+              <select
+                name="target_credential"
+                className="input"
+                value={keyId}
+                onChange={(e) => {
+                  setKeyId(e.target.value);
+                  setPickedVoice(null);
+                }}
+                disabled={!s.keys.length}
               >
-                Save Paired Voice
-              </Button>
+                {!s.keys.length && <option value="">No credentials saved</option>}
+                {s.keys.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {credentialProviderLabel(k)} — {credentialSummaryLabel(k)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+
+          {mode === "create" && (
+            <div role="tabpanel" aria-labelledby="voicelab-tab-create">
+              <form method="post" onSubmit={handleCreateCustomVoice} className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field
+                    label="Recording input device (local system)"
+                    hint="Captures directly from the chosen OS microphone."
+                  >
+                    <div className="flex items-center gap-2">
+                      <select
+                        className="input"
+                        aria-label="Recording input device"
+                        value={selectedDeviceId}
+                        disabled={recTarget !== null || (!audioDevices.length && loadingDevices)}
+                        onChange={(e) => handleSelectDevice(e.target.value)}
+                      >
+                        {!audioDevices.length && <option value="">Detecting local microphones…</option>}
+                        {audioDevices.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                            {d.recommended ? " (Recommended)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => loadAudioDevices()}
+                        disabled={loadingDevices || recTarget !== null}
+                        title="Refresh local microphones"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        <RefreshCw className={`size-3.5 ${loadingDevices ? "animate-spin" : ""}`} />
+                        Refresh
+                      </button>
+                    </div>
+                  </Field>
+
+                  <Field
+                    label="When to use this voice (optional)"
+                    hint="Helps Antigravity decide automatically when to pick this voice."
+                  >
+                    <input
+                      className="input"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="e.g. executive product demos and release briefings"
+                    />
+                  </Field>
+                </div>
+
+                <fieldset className="space-y-2">
+                  <legend className="label">Voice storage mode</legend>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <label
+                      htmlFor="voice-store-stateful"
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                        storeRemote
+                          ? "border-brand-500 bg-brand-50/40 dark:bg-brand-700/15"
+                          : "border-zinc-200 hover:border-brand-500/60 dark:border-zinc-800"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        id="voice-store-stateful"
+                        name="voice_storage"
+                        checked={storeRemote}
+                        onChange={() => setStoreRemote(true)}
+                        className="mt-0.5 size-3.5 shrink-0"
+                      />
+                      <span>
+                        <span className="block font-semibold text-zinc-900 dark:text-zinc-100">
+                          Project-stored (<code>voice_…</code> · Recommended)
+                        </span>
+                        <span className="mt-0.5 block text-zinc-500">
+                          Saved in your AI Studio or Agent Platform project (1-year sliding TTL on use).
+                        </span>
+                      </span>
+                    </label>
+
+                    <label
+                      htmlFor="voice-store-stateless"
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                        !storeRemote
+                          ? "border-brand-500 bg-brand-50/40 dark:bg-brand-700/15"
+                          : "border-zinc-200 hover:border-brand-500/60 dark:border-zinc-800"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        id="voice-store-stateless"
+                        name="voice_storage"
+                        checked={!storeRemote}
+                        onChange={() => setStoreRemote(false)}
+                        className="mt-0.5 size-3.5 shrink-0"
+                      />
+                      <span>
+                        <span className="block font-semibold text-zinc-900 dark:text-zinc-100">
+                          Stateless keychain token (<code>voicekey_…</code>)
+                        </span>
+                        <span className="mt-0.5 block text-zinc-500">
+                          Zero server-side biometric persistence; encrypted 7-day key saved in OS keychain.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  {/* Step 1: Reference calibration speech sample */}
+                  <div className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold">1. Reference Calibration Sample</span>
+                        {sampleClip ? (
+                          sampleClip.secs > 0 && sampleClip.secs < 20 ? (
+                            <span className="font-medium text-amber-600 dark:text-amber-400">
+                              Recorded ({sampleClip.secs}s · 20s+ min recommended)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                              <CheckCircle2 className="size-3.5" /> Ready{sampleClip.secs ? ` (${sampleClip.secs}s)` : ""}
+                            </span>
+                          )
+                        ) : (
+                          <span className="text-zinc-500">Min 20s clear speech</span>
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">“{CALIBRATION_SCRIPT}”</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={recTarget === "sample" ? "danger" : "secondary"}
+                        disabled={(recTarget !== null && recTarget !== "sample") || busy === "stop-capture"}
+                        onClick={() => (recTarget === "sample" ? stopRecording() : startRecording("sample"))}
+                        icon={recTarget === "sample" ? <Square className="size-3.5" /> : <Mic className="size-3.5" />}
+                      >
+                        {recTarget === "sample"
+                          ? `Stop (${recElapsed}s / 20s+)`
+                          : sampleClip
+                            ? "Re-record Sample"
+                            : "Record Sample"}
+                      </Button>
+                      {sampleClip?.blob && recTarget !== "sample" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => togglePreviewClip("sample")}
+                          icon={playingTarget === "sample" ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                        >
+                          {playingTarget === "sample" ? "Stop" : "Play"}
+                        </Button>
+                      )}
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
+                        <Upload className="size-3.5" />
+                        Upload WAV
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          className="visually-hidden"
+                          onChange={handleFileUpload("sample")}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Consent recording */}
+                  <div className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold">2. Consent Statement</span>
+                        {consentClip ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="size-3.5" /> Ready{consentClip.secs ? ` (${consentClip.secs}s)` : ""}
+                          </span>
+                        ) : (
+                          <span className="text-zinc-500">Required by Gemini</span>
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">“{CONSENT_PHRASE}”</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={recTarget === "consent" ? "danger" : "secondary"}
+                        disabled={(recTarget !== null && recTarget !== "consent") || busy === "stop-capture"}
+                        onClick={() => (recTarget === "consent" ? stopRecording() : startRecording("consent"))}
+                        icon={recTarget === "consent" ? <Square className="size-3.5" /> : <Mic className="size-3.5" />}
+                      >
+                        {recTarget === "consent"
+                          ? `Stop (${recElapsed}s)`
+                          : consentClip
+                            ? "Re-record Consent"
+                            : "Record Consent"}
+                      </Button>
+                      {consentClip?.blob && recTarget !== "consent" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => togglePreviewClip("consent")}
+                          icon={
+                            playingTarget === "consent" ? <Pause className="size-3.5" /> : <Play className="size-3.5" />
+                          }
+                        >
+                          {playingTarget === "consent" ? "Stop" : "Play"}
+                        </Button>
+                      )}
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
+                        <Upload className="size-3.5" />
+                        Upload WAV
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          className="visually-hidden"
+                          onChange={handleFileUpload("consent")}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <HalVoiceMeter
+                  telemetry={liveTelemetry}
+                  recording={recTarget !== null}
+                  testingMic={testingMic}
+                  onToggleTestMic={handleToggleTestMic}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-zinc-500">
+                    Requires both the reference calibration sample and the spoken consent statement without background echo.
+                  </p>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    busy={busy === "create-voice"}
+                    disabled={!s.keys.length || recTarget !== null}
+                    icon={<Plus className="size-4" />}
+                  >
+                    Create &amp; Verify Replicated Voice
+                  </Button>
+                </div>
+              </form>
             </div>
-          </form>
-        )}
+          )}
+
+          {mode === "design" && (
+            <div role="tabpanel" aria-labelledby="voicelab-tab-design">
+              <form method="post" onSubmit={handleDesignVoice} className="space-y-4">
+                <div className="space-y-1.5">
+                  <Field
+                    label="Voice persona or remix prompt *"
+                    hint="Describe age, accent, vocal timbre, and persona — or specify relative adjustments when a base voice is provided below."
+                  >
+                    <textarea
+                      name="voice_design_prompt"
+                      className="input min-h-24"
+                      required
+                      value={designPrompt}
+                      onChange={(e) => setDesignPrompt(e.target.value)}
+                      placeholder="A warm, confident product keynote narrator with a crisp mid-Atlantic accent, smooth baritone resonance, and calm authority."
+                    />
+                  </Field>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DESIGN_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setDesignPrompt(preset.prompt);
+                          if (!voiceName.trim()) setVoiceName(preset.label);
+                        }}
+                        className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field
+                    label="Base voice to remix (optional)"
+                    hint="Leave empty for a brand-new voice, or enter e.g. Puck, Kore, or voice_…"
+                  >
+                    <input
+                      name="base_voice"
+                      className="input font-mono"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      list="remix-base-voices"
+                      value={baseVoice}
+                      onChange={(e) => setBaseVoice(e.target.value)}
+                      placeholder="Optional (e.g. Puck)"
+                    />
+                    <datalist id="remix-base-voices">
+                      {[...storedCustomVoiceIds, ...REMIX_BASE_SUGGESTIONS].map((vid) => (
+                        <option key={vid} value={vid} />
+                      ))}
+                    </datalist>
+                  </Field>
+
+                  <Field label="Default delivery style">
+                    <input
+                      name="design_style"
+                      className="input"
+                      value={designStyle}
+                      onChange={(e) => setDesignStyle(e.target.value)}
+                    />
+                  </Field>
+
+                  <Field label="When to use this voice (optional)">
+                    <input
+                      name="design_description"
+                      className="input"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="e.g. technical overviews"
+                    />
+                  </Field>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span className="text-xs text-zinc-500">
+                    Generates a persistent <code>voice_…</code> profile via <code>gemini-3.8-flash-tts</code> Voice Design.
+                  </span>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    busy={busy === "design-voice"}
+                    disabled={!s.keys.length}
+                    icon={<Wand2 className="size-4" />}
+                  >
+                    {baseVoice.trim() ? "Remix & Verify Voice" : "Design & Verify Voice"}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {mode === "pair" && (
+            <div role="tabpanel" aria-labelledby="voicelab-tab-pair">
+              <form method="post" onSubmit={handlePairExisting} className="space-y-4">
+                {keyId ? (
+                  <VoicePicker
+                    keyId={keyId}
+                    value={pickedVoice?.id ?? ""}
+                    onPick={(v) => {
+                      setPickedVoice(v);
+                      if (!voiceName.trim()) setVoiceName(v.name);
+                    }}
+                  />
+                ) : (
+                  <Alert tone="blue">
+                    Connect AI Studio or Google Cloud Agent Platform in the Auth tab first to browse voices.
+                  </Alert>
+                )}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="When to use this voice">
+                    <input
+                      className="input"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Optional description for agents"
+                    />
+                  </Field>
+                  <Field label="Delivery style">
+                    <input className="input" value={pairStyle} onChange={(e) => setPairStyle(e.target.value)} />
+                  </Field>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  {pickedVoice && (
+                    <PacingControl
+                      value={pairSpeed}
+                      onChange={setPairSpeed}
+                      with={{ key_id: keyId, voice: pickedVoice.id, style: pairStyle }}
+                    />
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="ml-auto"
+                    busy={busy === "pair-voice"}
+                    disabled={!keyId || !pickedVoice}
+                    icon={<Plus className="size-4" />}
+                  >
+                    Save Paired Voice
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
       </section>
 
       <ConfirmDialog
@@ -823,8 +1155,8 @@ export default function VoiceLab({
         title="Delete voice profile"
         body={`Remove "${deleteTarget?.name || ""}" from Voice Demo Studio? Existing rendered MP4 files remain on disk.`}
         checkboxLabel={
-          deleteTarget?.isCustom
-            ? "Also delete this custom voice clone from the linked AI Studio project"
+          deleteTarget?.canDeleteRemote
+            ? "Also delete this custom voice from the linked AI Studio / Agent Platform project"
             : undefined
         }
         confirmLabel="Delete Voice"

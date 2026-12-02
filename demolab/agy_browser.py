@@ -11,13 +11,231 @@ from __future__ import annotations
 
 import pathlib
 import time
+import urllib.parse
 
 from PIL import Image
 
 from . import config, store
-from .models import Check, HighlightBox, Project, StepFrame, WebAuth, new_id
+from .models import Check, HighlightBox, Project, StepFrame, WebAuth, WebAuthStatus, new_id
 
 W, H = 1920, 1080
+
+PROBE_HEURISTICS: dict[str, object] = {
+    "logged_out_layers": [
+        {
+            "kind": "idp_blocked",
+            "order": 1,
+            "description": "Navigation blocked or redirected to an external identity provider host.",
+            "signals": [
+                "NAVIGATION_NEEDS_PERMISSION",
+                "BROWSER_HOST_FACTS blocked auth origin",
+            ],
+            "auth_hosts": [
+                "accounts.google.com",
+                "login.microsoftonline.com",
+                "login.live.com",
+                "*.okta.com",
+                "*.oktapreview.com",
+                "*.auth0.com",
+                "github.com/login",
+                "github.com/session",
+            ],
+        },
+        {
+            "kind": "login_url",
+            "order": 2,
+            "description": "Final URL path or HTTP auth status indicates a login or SSO gate.",
+            "url_patterns": ["/login", "/signin", "/sign-in", "/sso", "/auth", "/oauth"],
+            "http_statuses": [401, 403],
+        },
+        {
+            "kind": "dom_login_form",
+            "order": 3,
+            "description": "Visible password input or sign-in / SSO CTA without authenticated app chrome.",
+            "dom_signals": [
+                'input[type="password"]',
+                'button or link matching "Sign in", "Log in", "Continue with SSO", "Continue with Google"',
+                "Missing authenticated workspace header, project switcher, or account avatar menu",
+            ],
+        },
+    ],
+    "http_auth": {
+        "kind": "http_auth",
+        "description": "Browser HTTP 401/403 Basic or Digest authentication challenge.",
+    },
+    "active_identity_hints": {
+        "google_cloud_console": {
+            "account_selectors": [
+                'button[aria-label*="Google Account"]',
+                'a[aria-label*="Google Account"]',
+                "[data-ogsr-up] img, header [aria-label*='@']",
+            ],
+            "org_or_project_extraction": [
+                "URL query parameter `project=<project-id>`",
+                "Cloud Console top-bar project switcher button label",
+            ],
+        },
+        "generic_saas": {
+            "account_extraction": [
+                "Top-right profile/avatar button aria-label or popover text (email or handle)",
+            ],
+            "org_or_project_extraction": [
+                "Active workspace, organization, or tenant switcher text in header/sidebar",
+                "Origin host and port for localhost/self-hosted apps",
+            ],
+        },
+        "safety_rule": "Never read, extract, or transmit passwords, cookies, API keys, or session tokens.",
+    },
+}
+
+
+def _classify_provider(hostname: str) -> str:
+    host = hostname.lower().strip("[]")
+    if not host:
+        return "generic"
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith((".localhost", ".local")):
+        return "localhost"
+    if host == "google.com" or host.endswith(".google.com"):
+        return "google"
+    if host in (
+        "microsoftonline.com",
+        "live.com",
+        "azure.com",
+        "office.com",
+        "office365.com",
+        "sharepoint.com",
+        "microsoft.com",
+    ) or host.endswith((
+        ".microsoftonline.com",
+        ".live.com",
+        ".azure.com",
+        ".azure.net",
+        ".office.com",
+        ".office365.com",
+        ".sharepoint.com",
+        ".microsoft.com",
+        ".visualstudio.com",
+    )):
+        return "microsoft"
+    if host == "github.com" or host.endswith(".github.com"):
+        return "github"
+    return "generic"
+
+
+def build_auth_switch_plan(
+    base_url: str,
+    target_account: str = "",
+    cleared_step_frames: bool = False,
+) -> dict:
+    """Build a tiered logout / account-switching plan for the target `base_url`."""
+    raw_url = (base_url or "").strip()
+    parsed = urllib.parse.urlparse(raw_url if "://" in raw_url or not raw_url else f"https://{raw_url}")
+    hostname = (parsed.hostname or "").lower()
+    provider = _classify_provider(hostname)
+    target = (target_account or "").strip()
+    encoded_url = urllib.parse.quote(raw_url, safe="")
+
+    if provider == "google":
+        strategy = "idp_account_chooser"
+        action_url = (
+            f"https://accounts.google.com/AccountChooser?continue={encoded_url}"
+            if raw_url
+            else "https://accounts.google.com/AccountChooser"
+        )
+    elif provider == "microsoft":
+        strategy = "idp_account_chooser"
+        action_url = (
+            f"https://login.microsoftonline.com/common/oauth2/v2.0/logout?post_logout_redirect_uri={encoded_url}"
+            if raw_url
+            else "https://login.microsoftonline.com/common/oauth2/v2.0/logout"
+        )
+    elif provider == "github":
+        strategy = "idp_account_chooser"
+        action_url = "https://github.com/logout"
+    else:
+        strategy = "origin_storage_wipe"
+        action_url = raw_url
+
+    clear_storage_script = (
+        "// 1. Run inside page context on the target origin (execute_browser_javascript / page.evaluate):\n"
+        "(async () => {\n"
+        "  try { localStorage.clear(); } catch (e) {}\n"
+        "  try { sessionStorage.clear(); } catch (e) {}\n"
+        "  if (window.indexedDB && indexedDB.databases) {\n"
+        "    try {\n"
+        "      const dbs = await indexedDB.databases();\n"
+        "      await Promise.all(dbs.map((db) => db && db.name && new Promise((resolve) => {\n"
+        "        const req = indexedDB.deleteDatabase(db.name);\n"
+        "        req.onsuccess = req.onerror = req.onblocked = () => resolve();\n"
+        "      })));\n"
+        "    } catch (e) {}\n"
+        "  }\n"
+        "  try {\n"
+        "    for (const raw of document.cookie.split(';')) {\n"
+        "      const name = raw.split('=')[0].trim();\n"
+        "      if (!name) continue;\n"
+        "      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;\n"
+        "      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=${location.hostname}`;\n"
+        "    }\n"
+        "  } catch (e) {}\n"
+        "  location.reload();\n"
+        "})();\n"
+        "// 2. When Playwright context is available, also clear HttpOnly session cookies and reload:\n"
+        "// await page.context().clearCookies();\n"
+        "// await page.reload({ waitUntil: 'domcontentloaded' });"
+    )
+
+    target_note = (
+        f"Target account/project: `{target}`."
+        if target
+        else "Ask the user which account/project they want to sign into inside the Browser pane."
+    )
+    frames_note = " Previously captured step frames were cleared." if cleared_step_frames else ""
+
+    if strategy == "idp_account_chooser":
+        agent_instructions = (
+            f"Switch account via `{provider}` IdP chooser (`{strategy}`). "
+            f"Navigate the existing Antigravity Browser tab to `{action_url}` (or open the in-app avatar menu on "
+            f"`{raw_url or hostname}` if `{hostname}` / IdP navigation requires user permission), ask the user to "
+            f"choose or sign in with the desired account inside the Browser pane, and stop/wait for their reply. "
+            f"{target_note} Once they confirm, navigate back to `{raw_url or action_url}`, verify the active "
+            f"identity and capture a preflight screenshot, then call `record_web_auth(status='authenticated', ...)`."
+            f"{frames_note}"
+        )
+    else:
+        agent_instructions = (
+            f"Switch account on `{raw_url or hostname or 'target origin'}` via `{strategy}`. "
+            f"Navigate the Antigravity Browser tab to `{raw_url or '/'}`, execute `clear_storage_script` "
+            f"(and `page.context().clearCookies()` if Playwright context is accessible) to wipe localStorage, "
+            f"sessionStorage, IndexedDB, and cookies, then reload `{raw_url or '/'}` to confirm the login screen "
+            f"appears. Capture a preflight screenshot, call `record_web_auth(status='login_required', ...)`, and "
+            f"ask the user to sign in inside the Browser pane. {target_note} Once they confirm, verify the new "
+            f"identity and call `record_web_auth(status='authenticated', ...)`."
+            f"{frames_note}"
+        )
+
+    return {
+        "provider": provider,
+        "strategy": strategy,
+        "base_url": raw_url,
+        "hostname": hostname,
+        "action_url": action_url,
+        "target_account": target,
+        "cleared_step_frames": cleared_step_frames,
+        "clear_storage_script": clear_storage_script,
+        "agent_instructions": agent_instructions,
+    }
+
+
+def _clear_project_step_frames(pid: str, p: Project) -> None:
+    frames_dir = store.sub(pid, "frames")
+    for item in frames_dir.iterdir():
+        if item.is_file():
+            item.unlink(missing_ok=True)
+    for s in p.segments:
+        if s.type == "step":
+            s.frames = []
+    p.checks = []
 
 
 def _fit_1080p(img: Image.Image) -> Image.Image:
@@ -44,19 +262,174 @@ def record_web_auth(
     status: str,
     checked_url: str = "",
     account_hint: str = "",
+    detected_account: str = "",
+    detected_org_or_project: str = "",
+    target_account: str | None = None,
+    auth_wall_kind: str = "",
+    login_url: str = "",
+    screenshot_path: str = "",
+    clear_step_frames: bool = False,
+    confirm_override: bool = False,
     notes: str = "",
 ) -> Project:
-    """Record the result of checking/completing user login in Antigravity's built-in browser."""
+    """Record the result of probing/verifying user login and active identity in Antigravity's browser."""
+    det_acct = detected_account.strip()
+    det_org = detected_org_or_project.strip()
+    hint = account_hint.strip() or " · ".join(x for x in (det_acct, det_org) if x)
+    shot_str = (screenshot_path or "").strip()
+
     def apply(p: Project):
+        effective_target = p.web_auth.target_account if target_account is None else target_account.strip()
+        target_only_update = (
+            status == p.web_auth.status
+            and target_account is not None
+            and not clear_step_frames
+            and not confirm_override
+            and not any((
+                checked_url.strip(),
+                account_hint.strip(),
+                det_acct,
+                det_org,
+                auth_wall_kind.strip(),
+                login_url.strip(),
+                shot_str,
+                notes.strip(),
+            ))
+        )
+        eff_det_acct = p.web_auth.detected_account if target_only_update else det_acct
+        eff_det_org = p.web_auth.detected_org_or_project if target_only_update else det_org
+        eff_hint = p.web_auth.account_hint if target_only_update else hint
+        eff_checked_url = (
+            (p.web_auth.checked_url or p.base_url)
+            if target_only_update
+            else (checked_url.strip() or p.base_url)
+        )
+        eff_wall = p.web_auth.auth_wall_kind if target_only_update else auth_wall_kind.strip()
+        eff_login_url = p.web_auth.login_url if target_only_update else login_url.strip()
+        final_status = status
+        final_notes = p.web_auth.notes if target_only_update else notes.strip()
+
+        if (
+            final_status == "authenticated"
+            and not confirm_override
+            and effective_target
+            and (eff_det_acct or eff_hint)
+            and effective_target.lower() not in f"{eff_det_acct} {eff_det_org} {eff_hint}".lower()
+        ):
+            final_status = "confirm_account"
+            mismatch_note = (
+                f"Detected account/project ({eff_hint or eff_det_acct}) does not match expected target "
+                f"({effective_target}); confirm or switch account."
+            )
+            final_notes = f"{final_notes} — {mismatch_note}" if final_notes else mismatch_note
+
         auth = WebAuth(
-            status=status,  # type: ignore[arg-type]
-            checked_url=checked_url or p.base_url,
-            account_hint=account_hint.strip(),
+            status=final_status,  # type: ignore[arg-type]
+            checked_url=eff_checked_url,
+            account_hint=eff_hint,
+            detected_account=eff_det_acct,
+            detected_org_or_project=eff_det_org,
+            target_account=effective_target,
+            auth_wall_kind=eff_wall,
+            login_url=eff_login_url,
+            preview_shot=p.web_auth.preview_shot,
+            notes=final_notes,
+            updated_at=time.time(),
+        )
+
+        if shot_str:
+            src = pathlib.Path(shot_str).expanduser()
+            if src.is_file():
+                checks_dir = store.sub(pid, "checks")
+                new_shot = f"auth_preview_{new_id('')[:6]}.png"
+                with Image.open(src) as im:
+                    _fit_1080p(im).save(checks_dir / new_shot, format="PNG")
+                old_shot = pathlib.Path(auth.preview_shot).name if auth.preview_shot else ""
+                if old_shot and old_shot != new_shot:
+                    (checks_dir / old_shot).unlink(missing_ok=True)
+                auth.preview_shot = new_shot
+
+        if clear_step_frames:
+            _clear_project_step_frames(pid, p)
+
+        p.web_auth = auth
+        p.has_login = auth.status in ("authenticated", "not_needed")
+
+    return store.mutate(pid, apply)
+
+
+def confirm_web_auth(pid: str, target_account: str = "") -> Project:
+    """Confirm the detected browser account/session so live capture and rendering can proceed."""
+    cleaned_target = target_account.strip()
+
+    def apply(p: Project):
+        p.web_auth.status = "authenticated"
+        if cleaned_target:
+            p.web_auth.target_account = cleaned_target
+        p.web_auth.auth_wall_kind = ""
+        p.web_auth.login_url = ""
+        p.web_auth.updated_at = time.time()
+        p.has_login = True
+
+    return store.mutate(pid, apply)
+
+
+def switch_web_auth(
+    pid: str,
+    target_account: str = "",
+    clear_step_frames: bool = True,
+    notes: str = "",
+) -> tuple[Project, dict]:
+    """Mark project as `switching_account`, optionally clear step frames, and return `(project, switch_plan)`."""
+    cleaned_target = target_account.strip()
+    cleaned_notes = notes.strip()
+
+    def apply(p: Project):
+        prev_parts = [x for x in (p.web_auth.detected_account, p.web_auth.detected_org_or_project) if x]
+        prev_summary = p.web_auth.account_hint or " · ".join(prev_parts)
+        note_text = cleaned_notes or (
+            f"Switching from previous account: {prev_summary}"
+            if prev_summary
+            else "Switching account in Antigravity Browser."
+        )
+        p.web_auth.status = "switching_account"
+        p.web_auth.checked_url = p.web_auth.checked_url or p.base_url
+        p.web_auth.detected_account = ""
+        p.web_auth.detected_org_or_project = ""
+        p.web_auth.account_hint = ""
+        p.web_auth.auth_wall_kind = ""
+        p.web_auth.login_url = ""
+        if cleaned_target:
+            p.web_auth.target_account = cleaned_target
+        p.web_auth.notes = note_text
+        p.web_auth.updated_at = time.time()
+        p.has_login = False
+        if clear_step_frames:
+            _clear_project_step_frames(pid, p)
+
+    project = store.mutate(pid, apply)
+    switch_plan = build_auth_switch_plan(
+        project.base_url,
+        target_account=project.web_auth.target_account,
+        cleared_step_frames=clear_step_frames,
+    )
+    return project, switch_plan
+
+
+def reset_web_auth(pid: str, clear_target: bool = False, notes: str = "Reset in Studio") -> Project:
+    """Reset web auth to `unchecked`, unlink `preview_shot`, and preserve `target_account` unless `clear_target`."""
+    def apply(p: Project):
+        if p.web_auth.preview_shot:
+            checks_dir = store.sub(pid, "checks")
+            (checks_dir / pathlib.Path(p.web_auth.preview_shot).name).unlink(missing_ok=True)
+        kept_target = "" if clear_target else p.web_auth.target_account
+        p.web_auth = WebAuth(
+            status="unchecked",
+            target_account=kept_target,
             notes=notes.strip(),
             updated_at=time.time(),
         )
-        p.web_auth = auth
-        p.has_login = auth.status in ("authenticated", "not_needed")
+        p.has_login = False
 
     return store.mutate(pid, apply)
 
@@ -126,6 +499,34 @@ def record_step_frames(
     return store.mutate(pid, apply)
 
 
+def _web_auth_blocker(p: Project) -> str:
+    st = p.web_auth.status
+    if st == "confirm_account":
+        who = p.web_auth.detected_account or p.web_auth.account_hint or "detected session"
+        target = f" (expected {p.web_auth.target_account})" if p.web_auth.target_account else ""
+        return (
+            f"Account confirmation required (`confirm_account`): Antigravity Browser is signed in as "
+            f"{who}{target}. Confirm with `confirm_web_auth` (or Studio Rehearse tab) or switch accounts "
+            "with `prepare_web_auth_switch`."
+        )
+    if st == "switching_account":
+        target = f" to {p.web_auth.target_account}" if p.web_auth.target_account else ""
+        return (
+            f"Account switch in progress (`switching_account`): finish switching{target} inside "
+            "Antigravity's Browser pane and verify via `record_web_auth(status='authenticated')`."
+        )
+    if st == "login_required":
+        wall = f" ({p.web_auth.auth_wall_kind})" if p.web_auth.auth_wall_kind else ""
+        return (
+            f"Website sign-in required (`login_required`{wall}): sign in inside Antigravity's Browser pane, "
+            "then call `record_web_auth(status='authenticated')`."
+        )
+    return (
+        f"Website login onboarding is `{st}` — probe `base_url` in Antigravity's browser "
+        "and call `record_web_auth(status='authenticated' | 'not_needed')` first."
+    )
+
+
 def check_readiness(p: Project) -> dict:
     """Verify whether a project is completely ready for final MP4 rendering."""
     try:
@@ -135,7 +536,10 @@ def check_readiness(p: Project) -> dict:
         voice_ready = False
 
     steps = [s for s in p.segments if s.type == "step"]
-    web_auth_ok = True if not steps else (p.web_auth.status in ("authenticated", "not_needed") or p.has_login)
+    web_auth_ok = True if not steps else (
+        p.web_auth.status in ("authenticated", "not_needed")
+        or (p.web_auth.status == "unchecked" and p.has_login)
+    )
     missing_frames = [
         {"segment_id": s.id, "title": s.title or f"Step {i + 1}"}
         for i, s in enumerate(p.segments)
@@ -147,7 +551,9 @@ def check_readiness(p: Project) -> dict:
     warnings: list[str] = []
 
     if not voice_ready:
-        blockers.append("Voice setup needed: open Voice Demo Studio (/setup) to add a Gemini API key and pick a voice.")
+        blockers.append(
+            "Voice setup needed: open Voice Demo Studio (/setup) to configure AI Studio or Google Cloud Agent Platform and pick a voice."
+        )
     if not p.segments:
         blockers.append("No script segments exist yet (`write_script`).")
     elif not p.script_approved:
@@ -157,10 +563,7 @@ def check_readiness(p: Project) -> dict:
         if not p.base_url:
             blockers.append("Script includes live website steps (`step`), but project `base_url` is empty.")
         if not web_auth_ok:
-            blockers.append(
-                f"Website login onboarding is `{p.web_auth.status}` — verify login in Antigravity's browser "
-                "and call `record_web_auth(status='authenticated' | 'not_needed')` first."
-            )
+            blockers.append(_web_auth_blocker(p))
         if missing_frames:
             labels = ", ".join(f"{m['title']} ({m['segment_id']})" for m in missing_frames)
             blockers.append(f"Missing captured AGY browser frames (`record_step_frames`) for: {labels}.")

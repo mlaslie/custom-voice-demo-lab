@@ -1,6 +1,6 @@
 import { AudioLines, FolderKanban, KeyRound, Mic, Settings as SettingsIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api, inAntigravitySidecar, type Settings } from "./api";
 import Auth from "./pages/Auth";
 import ProjectPage from "./pages/Project";
@@ -20,8 +20,6 @@ const TOP_TABS: { key: TopTabKey; label: string; path: string; icon: typeof Fold
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const loc = useLocation();
-  const navigate = useNavigate();
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     api.settings().then(setSettings).catch(() => {});
@@ -57,6 +55,8 @@ export default function App() {
 
   const ready = Boolean(settings && !settings.setup_needed);
   const isSidecar = inAntigravitySidecar();
+  const readyLabel =
+    settings?.active_provider === "agent_platform" ? "Agent Platform Ready" : "AI Studio Ready";
 
   const activeTab: TopTabKey =
     loc.pathname.startsWith("/voice-lab")
@@ -66,19 +66,6 @@ export default function App() {
         : loc.pathname.startsWith("/settings")
           ? "settings"
           : "projects";
-
-  const onTabKeyDown = (idx: number, e: React.KeyboardEvent<HTMLButtonElement>) => {
-    let nextIdx = -1;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TOP_TABS.length;
-    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TOP_TABS.length) % TOP_TABS.length;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = TOP_TABS.length - 1;
-    if (nextIdx !== -1) {
-      e.preventDefault();
-      navigate(TOP_TABS[nextIdx].path);
-      tabRefs.current[nextIdx]?.focus();
-    }
-  };
 
   return (
     <div className="flex min-h-screen flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -112,39 +99,28 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:hover:bg-zinc-800"
             >
               <span className={`size-2 rounded-full ${ready ? "bg-emerald-500" : "bg-amber-500"}`} />
-              <span>{ready ? "AI Studio Ready" : "Setup Needed"}</span>
+              <span>{ready ? readyLabel : "Setup Needed"}</span>
             </Link>
           )}
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Voice Demo Studio sections"
-          className="studio-tablist"
-        >
-          {TOP_TABS.map((t, idx) => {
+        <nav aria-label="Voice Demo Studio sections" className="studio-tablist">
+          {TOP_TABS.map((t) => {
             const Icon = t.icon;
             const selected = activeTab === t.key;
             return (
-              <button
+              <Link
                 key={t.key}
-                ref={(el) => {
-                  tabRefs.current[idx] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => navigate(t.path)}
-                onKeyDown={(e) => onTabKeyDown(idx, e)}
+                to={t.path}
+                aria-current={selected ? "page" : undefined}
                 className="studio-tab"
               >
                 <Icon className="size-3.5" aria-hidden="true" />
                 <span>{t.label}</span>
-              </button>
+              </Link>
             );
           })}
-        </div>
+        </nav>
       </header>
 
       <main className="min-w-0 flex-1 px-4 py-5 sm:px-6">
@@ -155,7 +131,7 @@ export default function App() {
           <Route path="/settings" element={<SettingsPage onChange={setSettings} />} />
           <Route
             path="/setup"
-            element={<Navigate to={settings && !settings.keys.length ? "/auth" : "/voice-lab"} replace />}
+            element={<Navigate to={settings && !settings.keys.length && settings.setup_needed ? "/auth" : "/voice-lab"} replace />}
           />
           <Route path="/projects/:id" element={<ProjectPage />} />
           <Route path="*" element={<Projects settings={settings} />} />

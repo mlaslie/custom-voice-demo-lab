@@ -1,6 +1,41 @@
-import { ArrowDown, ArrowUp, Camera, CheckCircle2, FastForward, Globe, KeyRound, MousePointerClick, Plus, ShieldAlert, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { api, frameUrl, inAntigravitySidecar, newAction, sendToAntigravity, type Action, type ActionOp, type Segment } from "../../api";
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  FastForward,
+  Globe,
+  KeyRound,
+  LogIn,
+  MousePointerClick,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserCheck,
+} from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  api,
+  checkUrl,
+  effectiveWebAuthStatus,
+  frameUrl,
+  inAntigravitySidecar,
+  newAction,
+  sendToAntigravity,
+  webAuthAccountLabel,
+  type Action,
+  type ActionOp,
+  type Project,
+  type Segment,
+  type SwitchPlan,
+  type WebAuthStatus,
+} from "../../api";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Alert, Badge, Button, Empty } from "../../components/ui";
 import type { TabProps } from "../Project";
 
@@ -17,121 +52,677 @@ const OPS: { op: ActionOp; label: string; needs: ("selector" | "value" | "second
   { op: "wait", label: "Pause", needs: ["seconds"] },
 ];
 
+const AUTH_STATUS_BADGE: Record<WebAuthStatus, { label: string; tone: "green" | "amber" | "zinc"; summary: string }> = {
+  authenticated: {
+    label: "Signed In",
+    tone: "green",
+    summary: "Signed in inside Antigravity Browser",
+  },
+  not_needed: {
+    label: "Public Site",
+    tone: "green",
+    summary: "Public website — no sign-in required for browser capture.",
+  },
+  confirm_account: {
+    label: "Confirm Account",
+    tone: "amber",
+    summary: "Confirm that the active account shown in Antigravity's Browser pane is the one you want recorded.",
+  },
+  login_required: {
+    label: "Sign-In Required",
+    tone: "amber",
+    summary: "Sign in inside the Antigravity Browser pane, then click I'm Signed In — Verify Session.",
+  },
+  switching_account: {
+    label: "Switching Account",
+    tone: "amber",
+    summary: "Switch accounts or log in with your target credentials in the Browser pane, then verify.",
+  },
+  unchecked: {
+    label: "Unchecked",
+    tone: "zinc",
+    summary: "Run a 3-layer preflight check to detect login gates or confirm the active browser identity.",
+  },
+};
+
+const AUTH_WALL_LABELS: Record<string, string> = {
+  idp_blocked: "IdP / SSO Gate",
+  login_url: "Login Redirect",
+  dom_login_form: "Login Form",
+  http_auth: "HTTP Auth",
+};
+
+function statusBadgeIcon(status: WebAuthStatus) {
+  if (status === "authenticated" || status === "not_needed") {
+    return <ShieldCheck className="size-3" aria-hidden="true" />;
+  }
+  if (status === "confirm_account") return <UserCheck className="size-3" aria-hidden="true" />;
+  if (status === "switching_account") return <RefreshCw className="size-3" aria-hidden="true" />;
+  if (status === "login_required") return <LogIn className="size-3" aria-hidden="true" />;
+  return <ShieldAlert className="size-3" aria-hidden="true" />;
+}
+
 export default function RehearseTab({ project: p, setProject, goto }: TabProps) {
   const [err, setErr] = useState("");
   const [sent, setSent] = useState("");
-  const steps = p.segments.filter((s) => s.type === "step");
 
-  if (!steps.length) {
+  const steps = p.segments.filter((s) => s.type === "step");
+  const showWebPanel = p.scenario !== "slides" || Boolean(p.base_url) || steps.length > 0;
+  const capturedCount = steps.filter((s) => (s.frames?.length ?? 0) > 0).length;
+  const isSidecar = inAntigravitySidecar();
+
+  if (!showWebPanel) {
     return (
-      <Empty icon={<MousePointerClick className="size-6" />} title="No live website steps">
+      <Empty icon={<MousePointerClick className="size-6" aria-hidden="true" />} title="No live website steps">
         This project is a slides-only demo, so no Antigravity Browser steps are required.
-        <div className="mt-4"><Button variant="primary" onClick={() => goto("render")}>Go to Render</Button></div>
+        <div className="mt-4">
+          <Button type="button" variant="primary" onClick={() => goto("render")}>Go to Render</Button>
+        </div>
       </Empty>
     );
   }
 
-  const authStatus = p.web_auth?.status || (p.has_login ? "authenticated" : "unchecked");
-  const authOk = authStatus === "authenticated" || authStatus === "not_needed";
-  const capturedCount = steps.filter((s) => (s.frames?.length ?? 0) > 0).length;
-  const isSidecar = inAntigravitySidecar();
-
-  const askAgyBrowser = async (mode: "login" | "capture") => {
-    setErr("");
-    try {
-      const prompt = mode === "login"
-        ? `Check if I am logged into ${p.base_url || "the target website"} in Antigravity's built-in browser for demo project ${p.id}. If login is required, pause so I can sign in inside the Browser pane, then call record_web_auth.`
-        : `Execute the web steps for demo project "${p.name}" (${p.id}) in Antigravity's built-in browser (checking login onboarding first if needed) and save before/during/result screenshots with record_step_frames.`;
-      await sendToAntigravity(prompt);
-      setSent("Instruction sent to Antigravity chat.");
-      setTimeout(() => setSent(""), 4000);
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+  const notifySent = (msg: string) => {
+    setSent(msg);
+    window.setTimeout(() => setSent((cur) => (cur === msg ? "" : cur)), 4500);
   };
 
   return (
     <div className="space-y-4">
-      {!p.base_url && <Alert tone="amber">Set the target website URL under "Brief & voice" first.</Alert>}
-      {sent && <Alert tone="blue">{sent}</Alert>}
-      {err && <Alert>{err}</Alert>}
+      {!p.base_url && (
+        <Alert tone="amber">Set the target website URL under &ldquo;Brief &amp; voice&rdquo; first.</Alert>
+      )}
+      <div role="status" aria-live="polite">{sent && <Alert tone="blue">{sent}</Alert>}</div>
+      <div role="alert">{err && <Alert>{err}</Alert>}</div>
 
-      <div className="card grid gap-4 p-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <KeyRound className="size-4 text-brand-600" />
-            In-AGY Browser Login Onboarding
+      <BrowserSessionCard
+        project={p}
+        setProject={setProject}
+        isSidecar={isSidecar}
+        capturedCount={capturedCount}
+        stepsCount={steps.length}
+        onError={setErr}
+        onSent={notifySent}
+      />
+
+      {steps.length === 0 ? (
+        <div className="card space-y-3 p-5 text-center">
+          <div className="mx-auto inline-flex rounded-2xl bg-brand-50 p-3 text-brand-600 dark:bg-brand-700/25 dark:text-brand-100">
+            <MousePointerClick className="size-6" aria-hidden="true" />
           </div>
-          <p className="flex-1 text-xs text-zinc-500">
-            {authStatus === "authenticated"
-              ? `Signed in inside Antigravity Browser${p.web_auth?.account_hint ? ` (${p.web_auth.account_hint})` : ""}.`
-              : authStatus === "not_needed"
-                ? "Public website — no sign-in needed."
-                : authStatus === "login_required"
-                  ? "Paused waiting for you to sign in inside the Antigravity Browser pane."
-                  : "Before running live steps (e.g. Cloud Console), Antigravity checks if you are signed in inside the built-in Browser pane."}
+          <h3 className="text-sm font-semibold">No live step actions drafted yet</h3>
+          <p className="mx-auto max-w-md text-xs text-zinc-500">
+            You can verify login and confirm your browser account above right now. Live step actions will populate here
+            once the narration script is written.
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {authOk
-              ? <Badge tone="green"><ShieldCheck className="size-3" /> {authStatus === "not_needed" ? "Public Site" : "Authenticated"}</Badge>
-              : <Badge tone="amber"><ShieldAlert className="size-3" /> {authStatus}</Badge>}
-            {isSidecar && (
-              <Button size="sm" onClick={() => askAgyBrowser("login")}>
-                <Globe className="size-3.5" /> Check Sign-In in AGY
-              </Button>
-            )}
-            {!authOk && (
-              <Button size="sm" variant="ghost" onClick={async () => setProject(await api.setWebAuth(p.id, "not_needed"))}>
-                No login needed
-              </Button>
-            )}
-            {authOk && (
-              <Button size="sm" variant="ghost" onClick={async () => setProject(await api.forgetLogin(p.id))}>
-                Reset
-              </Button>
-            )}
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            <Button type="button" variant="primary" size="sm" onClick={() => goto("script")}>
+              Continue to Script
+            </Button>
+            <Button type="button" variant="secondary" size="sm" onClick={() => goto("render")}>
+              Render
+            </Button>
           </div>
         </div>
-
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Camera className="size-4 text-brand-600" />
-            Captured Browser Frames ({capturedCount}/{steps.length} steps)
+      ) : (
+        <>
+          {steps.map((s, n) => (
+            <StepActions key={s.id} n={n} s={s} pid={p.id} onSaved={setProject} />
+          ))}
+          <div className="flex justify-end">
+            <Button type="button" variant="primary" onClick={() => goto("render")}>Continue to Render</Button>
           </div>
-          <p className="flex-1 text-xs text-zinc-500">
-            Antigravity's built-in <code>browser</code> subagent runs each step live and captures crisp 1080p <code>before</code>, <code>during</code>, and <code>result</code> frames — zero external Playwright windows.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {isSidecar ? (
-              <Button size="sm" variant="primary" onClick={() => askAgyBrowser("capture")}>
-                <Sparkles className="size-3.5" /> Capture Steps in AGY Browser
-              </Button>
-            ) : (
-              <span className="text-xs text-zinc-400">Ask Antigravity in chat to capture web steps.</span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {steps.map((s, n) => (
-        <StepActions key={s.id} n={n} s={s} pid={p.id} onSaved={setProject} />
-      ))}
-
-      <div className="flex justify-end">
-        <Button variant="primary" onClick={() => goto("render")}>Continue to Render</Button>
-      </div>
+        </>
+      )}
     </div>
   );
 }
 
-function StepActions({ n, s, pid, onSaved }: {
-  n: number; s: Segment; pid: string;
-  onSaved: (p: import("../../api").Project) => void;
+function BrowserSessionCard({
+  project: p,
+  setProject,
+  isSidecar,
+  capturedCount,
+  stepsCount,
+  onError,
+  onSent,
+}: {
+  project: Project;
+  setProject: (p: Project) => void;
+  isSidecar: boolean;
+  capturedCount: number;
+  stepsCount: number;
+  onError: (msg: string) => void;
+  onSent: (msg: string) => void;
+}) {
+  const [authBusy, setAuthBusy] = useState(false);
+  const [savingTarget, setSavingTarget] = useState(false);
+  const [targetSavedNote, setTargetSavedNote] = useState("");
+  const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
+  const [switchPlan, setSwitchPlan] = useState<SwitchPlan | null>(null);
+  const [targetInput, setTargetInput] = useState(p.web_auth?.target_account ?? "");
+  const [targetDirty, setTargetDirty] = useState(false);
+
+  const targetInputId = useId();
+  const targetHintId = useId();
+  const authStatus = effectiveWebAuthStatus(p);
+
+  useEffect(() => {
+    if (!targetDirty) setTargetInput(p.web_auth?.target_account ?? "");
+  }, [p.web_auth?.target_account, targetDirty]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .webAuthPlan(p.id)
+      .then((res) => { if (!cancelled) setSwitchPlan(res.switch_plan); })
+      .catch(() => { if (!cancelled) setSwitchPlan(null); });
+    return () => { cancelled = true; };
+  }, [p.id, p.base_url, p.web_auth?.target_account]);
+
+  const sendAgyPrompt = async (prompt: string, confirmationText: string) => {
+    onError("");
+    if (!isSidecar) {
+      onSent("Open Voice Demo Studio inside Google Antigravity to run this in the built-in Browser pane.");
+      return false;
+    }
+    try {
+      const ok = await sendToAntigravity(prompt);
+      if (!ok) {
+        onSent("Open Voice Demo Studio inside Google Antigravity to run this in the built-in Browser pane.");
+        return false;
+      }
+      onSent(confirmationText);
+      return true;
+    } catch (e) {
+      onError((e as Error).message);
+      return false;
+    }
+  };
+
+  const runAuthAction = async (fn: () => Promise<void>) => {
+    setAuthBusy(true);
+    onError("");
+    try {
+      await fn();
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const saveTargetAccount = async (raw: string, announce: boolean) => {
+    const trimmed = raw.trim();
+    setSavingTarget(true);
+    onError("");
+    try {
+      const updated = await api.setWebAuth(p.id, authStatus, { target_account: trimmed });
+      setProject(updated);
+      setTargetInput(updated.web_auth?.target_account ?? trimmed);
+      setTargetDirty(false);
+      if (announce) {
+        const msg = trimmed ? `Expected account saved: ${trimmed}` : "Expected account cleared.";
+        setTargetSavedNote(msg);
+        window.setTimeout(() => setTargetSavedNote((cur) => (cur === msg ? "" : cur)), 3500);
+      }
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setSavingTarget(false);
+    }
+  };
+
+  const handleConfirmAccount = () =>
+    runAuthAction(async () => {
+      const trimmed = targetInput.trim();
+      const updated = await api.confirmWebAuth(p.id, trimmed);
+      setProject(updated);
+      setTargetDirty(false);
+      const acct = webAuthAccountLabel(updated.web_auth) || trimmed;
+      if (isSidecar) {
+        const prompt =
+          `Confirmed active browser account${acct ? ` (${acct})` : ""} in Voice Demo Studio for project ` +
+          `"${p.name}" (${p.id}). You may proceed with step capture when ready.`;
+        await sendToAntigravity(prompt).catch(() => false);
+      }
+      onSent(acct ? `Confirmed account: ${acct}.` : "Account confirmed and ready.");
+    });
+
+  const executeSwitchAccount = (clearStepFrames: boolean) =>
+    runAuthAction(async () => {
+      const trimmed = targetInput.trim();
+      const res = await api.switchWebAuth(p.id, {
+        target_account: trimmed,
+        clear_step_frames: clearStepFrames,
+      });
+      setProject(res.project);
+      setSwitchPlan(res.switch_plan);
+      setTargetDirty(false);
+      if (isSidecar && res.switch_plan?.agent_instructions) {
+        const prompt =
+          `Switch browser account / log out for demo project "${p.name}" (${p.id})` +
+          `${clearStepFrames ? " (captured step frames cleared)" : ""}.\n\n` +
+          `${res.switch_plan.agent_instructions}`;
+        const ok = await sendToAntigravity(prompt).catch(() => false);
+        if (ok) {
+          onSent("Account switch instructions sent to Antigravity chat.");
+          return;
+        }
+      }
+      const modeLabel =
+        res.switch_plan?.strategy === "idp_account_chooser" ? "Account Chooser" : "Origin Storage Wipe";
+      onSent(`Switch prepared (${modeLabel}). Sign in inside the Antigravity Browser pane, then verify.`);
+    });
+
+  const targetClause = targetInput.trim() ? ` Expected account / project: "${targetInput.trim()}".` : "";
+  const loginActionUrl = p.web_auth?.login_url || switchPlan?.action_url || p.base_url || "";
+  const badgeMeta = AUTH_STATUS_BADGE[authStatus];
+  const detectedAccount = p.web_auth?.detected_account || "";
+  const detectedOrgOrProject = p.web_auth?.detected_org_or_project || "";
+  const accountHint = p.web_auth?.account_hint || "";
+  const checkedUrl = p.web_auth?.checked_url || "";
+  const authWallKind = p.web_auth?.auth_wall_kind || "";
+  const authWallLabel = authWallKind ? AUTH_WALL_LABELS[authWallKind] || authWallKind : "";
+  const activeAccountSummary = webAuthAccountLabel(p.web_auth);
+  const needsSignInResume = authStatus === "login_required" || authStatus === "switching_account";
+
+  const previewShot = p.web_auth?.preview_shot || "";
+  const rawPreviewUrl = previewShot ? checkUrl(p.id, previewShot) : "";
+  const previewSrc = rawPreviewUrl
+    ? `${rawPreviewUrl}${rawPreviewUrl.includes("?") ? "&" : "?"}t=${Math.round(p.web_auth?.updated_at || 0)}`
+    : "";
+
+  return (
+    <section className="card space-y-4 p-4" aria-labelledby="browser-session-heading">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <KeyRound className="size-4 shrink-0 text-brand-600" aria-hidden="true" />
+            <h2 id="browser-session-heading" className="text-sm font-semibold">
+              Browser Session &amp; Account Control
+            </h2>
+            <Badge tone={badgeMeta.tone}>
+              {statusBadgeIcon(authStatus)}
+              {badgeMeta.label}
+            </Badge>
+            {authWallLabel && <Badge tone="zinc">{authWallLabel}</Badge>}
+          </div>
+          <p className="text-xs text-zinc-500">
+            {authStatus === "authenticated" && activeAccountSummary
+              ? `${badgeMeta.summary} (${activeAccountSummary}).`
+              : badgeMeta.summary}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {authStatus !== "not_needed" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={authBusy}
+              onClick={() =>
+                runAuthAction(async () => {
+                  setProject(await api.setWebAuth(p.id, "not_needed"));
+                  onSent("Marked as public site (no login required).");
+                })
+              }
+            >
+              Public Site (No Login)
+            </Button>
+          )}
+          {authStatus !== "unchecked" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={authBusy}
+              onClick={() =>
+                runAuthAction(async () => {
+                  setProject(await api.forgetLogin(p.id));
+                  onSent("Browser session check reset to Unchecked.");
+                })
+              }
+            >
+              Reset
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {(authStatus === "confirm_account" || needsSignInResume) && (
+        <Alert tone="amber">
+          {authStatus === "confirm_account" ? (
+            <span>
+              Active browser session detected{activeAccountSummary ? `: ${activeAccountSummary}` : ""}.
+              {p.web_auth?.target_account
+                ? ` Expected account is "${p.web_auth.target_account}". Confirm below to continue or switch accounts.`
+                : " Confirm below to use this session or switch accounts first."}
+            </span>
+          ) : authStatus === "switching_account" ? (
+            <span>
+              Account switch in progress
+              {p.web_auth?.target_account ? ` for "${p.web_auth.target_account}"` : ""}. Complete login in the
+              Antigravity Browser pane, then click <strong>I&apos;m Signed In — Verify Session</strong>.
+            </span>
+          ) : (
+            <span>
+              Login wall detected{authWallLabel ? ` (${authWallLabel})` : ""}. Sign in inside the Antigravity Browser
+              pane, then click <strong>I&apos;m Signed In — Verify Session</strong>.
+            </span>
+          )}
+        </Alert>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+            Identity &amp; Session Details
+          </h3>
+
+          <dl className="space-y-1.5 text-xs">
+            {detectedAccount && (
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <dt className="text-zinc-500">Detected account</dt>
+                <dd className="font-medium text-zinc-900 [overflow-wrap:anywhere] dark:text-zinc-100">
+                  {detectedAccount}
+                </dd>
+              </div>
+            )}
+            {(detectedOrgOrProject || (!detectedAccount && accountHint)) && (
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <dt className="text-zinc-500">{detectedOrgOrProject ? "Workspace / Project" : "Account hint"}</dt>
+                <dd className="font-medium text-zinc-900 [overflow-wrap:anywhere] dark:text-zinc-100">
+                  {detectedOrgOrProject || accountHint}
+                </dd>
+              </div>
+            )}
+            {(checkedUrl || p.base_url) && (
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <dt className="text-zinc-500">Checked URL</dt>
+                <dd className="font-mono text-zinc-700 [overflow-wrap:anywhere] dark:text-zinc-300">
+                  {checkedUrl || p.base_url}
+                </dd>
+              </div>
+            )}
+            {p.web_auth?.login_url && p.web_auth.login_url !== checkedUrl && (
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <dt className="text-zinc-500">Login URL</dt>
+                <dd className="font-mono text-zinc-700 [overflow-wrap:anywhere] dark:text-zinc-300">
+                  {p.web_auth.login_url}
+                </dd>
+              </div>
+            )}
+            {authWallLabel && (
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <dt className="text-zinc-500">Auth wall</dt>
+                <dd className="font-medium text-amber-800 dark:text-amber-300">
+                  {authWallLabel} <span className="font-mono text-zinc-500">({authWallKind})</span>
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {p.web_auth?.notes && (
+            <p className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-600 [overflow-wrap:anywhere] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+              {p.web_auth.notes}
+            </p>
+          )}
+
+          <form
+            className="space-y-1.5 border-t border-zinc-200 pt-3 dark:border-zinc-800"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveTargetAccount(targetInput, true);
+            }}
+          >
+            <label htmlFor={targetInputId} className="label">Expected account / project (optional)</label>
+            <p id={targetHintId} className="text-xs text-zinc-500">
+              Guards against recording under the wrong account or Cloud project during preflight checks.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id={targetInputId}
+                name="target_account"
+                type="text"
+                value={targetInput}
+                aria-describedby={targetHintId}
+                placeholder="e.g. alice@company.com or my-gcp-project"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="done"
+                className="input min-w-0 flex-1 !py-1.5 text-xs"
+                onChange={(e) => {
+                  setTargetInput(e.target.value);
+                  setTargetDirty(true);
+                }}
+                onBlur={() => {
+                  if (targetDirty && targetInput.trim() !== (p.web_auth?.target_account ?? "")) {
+                    void saveTargetAccount(targetInput, false);
+                  } else {
+                    setTargetDirty(false);
+                  }
+                }}
+              />
+              <Button type="submit" size="sm" variant="secondary" busy={savingTarget}>Save</Button>
+            </div>
+            <div role="status" aria-live="polite" className="text-xs text-emerald-700 dark:text-emerald-400">
+              {targetSavedNote}
+            </div>
+          </form>
+        </div>
+
+        <div className="flex flex-col justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Preflight Browser Snapshot</h3>
+              {previewSrc && (
+                <a
+                  href={previewSrc}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
+                >
+                  Full size <ExternalLink className="size-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+
+            {previewSrc ? (
+              <a
+                href={previewSrc}
+                target="_blank"
+                rel="noreferrer"
+                className="group block overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900"
+              >
+                <img
+                  src={previewSrc}
+                  alt={`Browser session preflight view for ${checkedUrl || p.base_url || p.name} (${badgeMeta.label})`}
+                  className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
+                />
+              </a>
+            ) : (
+              <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 bg-white/70 px-4 text-center text-xs text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900/50">
+                <Globe className="size-5 text-zinc-400" aria-hidden="true" />
+                <span>No preflight snapshot saved yet.</span>
+                <span>Run Probe / Re-check Session to capture a 16:9 verification frame.</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+            {authStatus === "confirm_account" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                busy={authBusy}
+                icon={<ShieldCheck className="size-3.5" aria-hidden="true" />}
+                onClick={handleConfirmAccount}
+              >
+                Confirm &amp; Use Account
+              </Button>
+            )}
+
+            {needsSignInResume && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                busy={authBusy}
+                icon={<CheckCircle2 className="size-3.5" aria-hidden="true" />}
+                onClick={() =>
+                  void sendAgyPrompt(
+                    `I signed in inside the Antigravity Browser pane for demo project "${p.name}" (${p.id}) at ` +
+                      `${p.base_url || "the target website"}.${targetClause} Please resume the existing \`browser\` ` +
+                      `subagent, re-run the 3-layer login and active-identity probe, save a 16:9 preflight ` +
+                      `screenshot_path, and call record_web_auth.`,
+                    "Verification request sent to Antigravity chat.",
+                  )
+                }
+              >
+                I&apos;m Signed In — Verify Session
+              </Button>
+            )}
+
+            {needsSignInResume && loginActionUrl && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={authBusy}
+                icon={<LogIn className="size-3.5" aria-hidden="true" />}
+                onClick={() => {
+                  if (!isSidecar) {
+                    window.open(loginActionUrl, "_blank", "noopener,noreferrer");
+                    return;
+                  }
+                  const target = targetInput.trim();
+                  void sendAgyPrompt(
+                    `Open the sign-in URL (${loginActionUrl}) in Antigravity's built-in Browser pane for demo ` +
+                      `project "${p.name}" (${p.id})${target ? ` so I can sign in as "${target}"` : ""}, and wait for ` +
+                      `me to finish signing in.`,
+                    "Opened login instructions in Antigravity chat.",
+                  );
+                }}
+              >
+                Open Login in Browser Pane
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              size="sm"
+              variant={authStatus === "unchecked" ? "primary" : "secondary"}
+              disabled={authBusy}
+              icon={<Globe className="size-3.5" aria-hidden="true" />}
+              onClick={() =>
+                void sendAgyPrompt(
+                  `Run the 3-layer login and active-identity preflight probe on ${p.base_url || "the target website"} ` +
+                    `inside Antigravity's built-in \`browser\` subagent for demo project "${p.name}" (${p.id}).` +
+                    `${targetClause} Check host-level auth blocks (idp_blocked), URL redirects (login_url), and DOM ` +
+                    `login signals (dom_login_form). If signed in, extract detected_account and ` +
+                    `detected_org_or_project, capture a 16:9 preflight screenshot_path, and call record_web_auth ` +
+                    `(use status="confirm_account" until confirmed, or "login_required" if logged out).`,
+                  "Browser session probe sent to Antigravity chat.",
+                )
+              }
+            >
+              Probe / Re-check Session
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              busy={authBusy}
+              icon={<ArrowLeftRight className="size-3.5" aria-hidden="true" />}
+              onClick={() => (capturedCount > 0 ? setSwitchDialogOpen(true) : void executeSwitchAccount(false))}
+            >
+              Switch Account / Log Out…
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 px-3.5 py-3 dark:border-zinc-800">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Camera className="size-4 text-brand-600" aria-hidden="true" />
+            Captured Browser Frames ({capturedCount}/{stepsCount} steps)
+          </div>
+          <p className="text-xs text-zinc-500">
+            {stepsCount > 0
+              ? "Antigravity's built-in browser subagent runs each step live and captures crisp 1080p before, during, and result frames."
+              : "Step frames will appear here once step segments are written into your script."}
+          </p>
+        </div>
+        {stepsCount > 0 &&
+          (isSidecar ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              icon={<Sparkles className="size-3.5" aria-hidden="true" />}
+              onClick={() =>
+                void sendAgyPrompt(
+                  `Execute the web steps for demo project "${p.name}" (${p.id}) in Antigravity's built-in \`browser\` ` +
+                    `subagent (verifying the active browser session first if needed) and save before/during/result ` +
+                    `screenshots with record_step_frames.`,
+                  "Step capture instruction sent to Antigravity chat.",
+                )
+              }
+            >
+              Capture Steps in AGY Browser
+            </Button>
+          ) : (
+            <span className="text-xs text-zinc-500">Ask Antigravity in chat to capture web steps.</span>
+          ))}
+      </div>
+
+      <ConfirmDialog
+        open={switchDialogOpen}
+        title="Switch browser account"
+        body={
+          targetInput.trim()
+            ? `Switch the Antigravity Browser session to "${targetInput.trim()}" for ${p.base_url || "this site"}?`
+            : `Log out or switch the active account in Antigravity's Browser pane for ${p.base_url || "this site"}?`
+        }
+        confirmLabel="Switch Account"
+        cancelLabel="Cancel"
+        checkboxLabel={`Also clear captured step frames (${capturedCount} step(s)) so screenshots from different accounts aren't mixed`}
+        defaultChecked={true}
+        danger={false}
+        busy={authBusy}
+        onCancel={() => setSwitchDialogOpen(false)}
+        onConfirm={(clearFrames) => {
+          setSwitchDialogOpen(false);
+          void executeSwitchAccount(clearFrames);
+        }}
+      />
+    </section>
+  );
+}
+
+function StepActions({
+  n,
+  s,
+  pid,
+  onSaved,
+}: {
+  n: number;
+  s: Segment;
+  pid: string;
+  onSaved: (p: Project) => void;
 }) {
   const [acts, setActs] = useState<Action[]>(s.actions);
   const [dirty, setDirty] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => { if (!dirty) setActs(s.actions); }, [s.actions, dirty]);
+  useEffect(() => {
+    if (!dirty) setActs(s.actions);
+  }, [s.actions, dirty]);
 
   const change = (next: Action[]) => {
     setActs(next);
@@ -151,9 +742,13 @@ function StepActions({ n, s, pid, onSaved }: {
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-100 px-4 py-2.5 dark:border-zinc-800">
         <Badge tone="amber">Step {n + 1}</Badge>
         <span className="text-sm font-medium">{s.title || "Untitled step"}</span>
-        {frames.length > 0
-          ? <Badge tone="green"><CheckCircle2 className="size-3" /> {frames.length} frame{frames.length === 1 ? "" : "s"}</Badge>
-          : <Badge>Awaiting capture</Badge>}
+        {frames.length > 0 ? (
+          <Badge tone="green">
+            <CheckCircle2 className="size-3" aria-hidden="true" /> {frames.length} frame{frames.length === 1 ? "" : "s"}
+          </Badge>
+        ) : (
+          <Badge>Awaiting capture</Badge>
+        )}
         {dirty && <span className="text-xs text-zinc-400">saving…</span>}
       </div>
 
@@ -165,13 +760,22 @@ function StepActions({ n, s, pid, onSaved }: {
           {acts.map((a, i) => {
             const meta = OPS.find((o) => o.op === a.op) ?? OPS[1];
             return (
-              <div key={i} className="flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200 p-2 dark:border-zinc-800">
+              <div
+                key={i}
+                className="flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200 p-2 dark:border-zinc-800"
+              >
                 <span className="w-4 text-center text-xs text-zinc-400">{i + 1}</span>
-                <select className="input !w-28 !py-1 text-xs" value={a.op} onChange={(e) => upd(i, { op: e.target.value as ActionOp })}>
+                <select
+                  aria-label={`Step ${n + 1} action ${i + 1} type`}
+                  className="input !w-28 !py-1 text-xs"
+                  value={a.op}
+                  onChange={(e) => upd(i, { op: e.target.value as ActionOp })}
+                >
                   {OPS.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
                 </select>
                 {meta.needs.includes("selector") && (
                   <input
+                    aria-label={`Step ${n + 1} action ${i + 1} target`}
                     className="input !w-auto min-w-36 flex-1 !py-1 font-mono text-xs"
                     value={a.selector || a.target || ""}
                     placeholder="Target button / element"
@@ -180,6 +784,7 @@ function StepActions({ n, s, pid, onSaved }: {
                 )}
                 {meta.needs.includes("value") && (
                   <input
+                    aria-label={`Step ${n + 1} action ${i + 1} value`}
                     className="input !w-auto min-w-28 flex-1 !py-1 text-xs"
                     value={a.value}
                     placeholder={meta.valueHint}
@@ -188,6 +793,7 @@ function StepActions({ n, s, pid, onSaved }: {
                 )}
                 {meta.needs.includes("seconds") && (
                   <input
+                    aria-label={`Step ${n + 1} action ${i + 1} seconds`}
                     className="input !w-16 !py-1 text-xs"
                     type="number"
                     min={0}
@@ -198,22 +804,65 @@ function StepActions({ n, s, pid, onSaved }: {
                 )}
                 {(a.op === "wait_for" || a.op === "wait") && (
                   <button
+                    type="button"
+                    aria-label="Fast-forward this wait behind a banner"
+                    aria-pressed={a.ff}
                     title="Fast-forward this wait behind a banner"
                     onClick={() => upd(i, { ff: !a.ff })}
                     className={`rounded-lg p-1.5 ${a.ff ? "bg-brand-600 text-white" : "text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"}`}
                   >
-                    <FastForward className="size-3.5" />
+                    <FastForward className="size-3.5" aria-hidden="true" />
                   </button>
                 )}
                 <div className="flex">
-                  <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => { const x = [...acts]; [x[i - 1], x[i]] = [x[i], x[i - 1]]; change(x); }}><ArrowUp className="size-3.5" /></Button>
-                  <Button size="sm" variant="ghost" disabled={i === acts.length - 1} onClick={() => { const x = [...acts]; [x[i + 1], x[i]] = [x[i], x[i + 1]]; change(x); }}><ArrowDown className="size-3.5" /></Button>
-                  <Button size="sm" variant="ghost" onClick={() => change(acts.filter((_, j) => j !== i))}><Trash2 className="size-3.5" /></Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Move action ${i + 1} up`}
+                    disabled={i === 0}
+                    onClick={() => {
+                      const x = [...acts];
+                      [x[i - 1], x[i]] = [x[i], x[i - 1]];
+                      change(x);
+                    }}
+                  >
+                    <ArrowUp className="size-3.5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Move action ${i + 1} down`}
+                    disabled={i === acts.length - 1}
+                    onClick={() => {
+                      const x = [...acts];
+                      [x[i + 1], x[i]] = [x[i], x[i + 1]];
+                      change(x);
+                    }}
+                  >
+                    <ArrowDown className="size-3.5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Delete action ${i + 1}`}
+                    onClick={() => change(acts.filter((_, j) => j !== i))}
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </Button>
                 </div>
               </div>
             );
           })}
-          <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => change([...acts, newAction()])}>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            icon={<Plus className="size-3.5" aria-hidden="true" />}
+            onClick={() => change([...acts, newAction()])}
+          >
             Add action
           </Button>
         </div>
@@ -221,9 +870,19 @@ function StepActions({ n, s, pid, onSaved }: {
         {frames.length > 0 && (
           <div className="grid gap-2 sm:grid-cols-3">
             {frames.map((f) => (
-              <a key={f.id} href={frameUrl(pid, f.file)} target="_blank" rel="noreferrer" className="group block overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800">
-                <img src={frameUrl(pid, f.file)} alt={f.caption || f.phase} className="aspect-video w-full object-cover transition group-hover:scale-[1.02]" />
-                <div className="flex items-center justify-between gap-1 bg-zinc-50 px-2.5 py-1 text-[11px] dark:bg-zinc-900">
+              <a
+                key={f.id}
+                href={frameUrl(pid, f.file)}
+                target="_blank"
+                rel="noreferrer"
+                className="group block overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800"
+              >
+                <img
+                  src={frameUrl(pid, f.file)}
+                  alt={f.caption || f.phase}
+                  className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
+                />
+                <div className="flex items-center justify-between gap-1 bg-zinc-50 px-2.5 py-1 text-xs dark:bg-zinc-900">
                   <Badge tone={f.phase === "result" ? "green" : "blue"}>{f.phase}</Badge>
                   <span className="truncate text-zinc-500">{f.caption || f.ff_what || f.file}</span>
                 </div>

@@ -22,6 +22,7 @@ class Voicing(NamedTuple):
     model: str
     key: str
     speed: float
+    auth: config.AuthTarget | None = None
 
 
 def voice_for(p: Project | None = None, profile_id: str = "") -> Voicing:
@@ -34,6 +35,7 @@ def voice_for(p: Project | None = None, profile_id: str = "") -> Voicing:
         config.load().tts_model,
         v.key,
         config.clamp_speed(speed),
+        v.auth,
     )
 
 
@@ -65,9 +67,10 @@ def _tempo(raw: pathlib.Path, speed: float) -> pathlib.Path:
 
 def narrate(p: Project, text: str) -> tuple[pathlib.Path, float]:
     v = voice_for(p)
-    raw = store.sub(p.id, "audio") / f"{gemini.tts_cache_key(text, v.voice, v.style, v.model)}.wav"
+    scope = v.auth.cache_scope() if v.auth else ""
+    raw = store.sub(p.id, "audio") / f"{gemini.tts_cache_key(text, v.voice, v.style, v.model, scope=scope)}.wav"
     if not raw.exists():
-        gemini.synth(text, raw, v.voice, v.style, v.model, key=v.key)
+        gemini.synth(text, raw, v.voice, v.style, v.model, key=v.auth or v.key)
     wav = _tempo(raw, v.speed)
     return wav, gemini.wav_seconds(wav)
 
@@ -81,17 +84,22 @@ def preview(
     style: str | None = None,
     speed: float | None = None,
 ) -> pathlib.Path:
-    """Speak text in a project's voice, a profile, or (while choosing) any voice with a saved key."""
+    """Speak text in a project's voice, a profile, or (while choosing) any voice with a saved credential."""
     if key_id and voice:
-        key, model, speed0 = config.key_value(key_id), config.load().tts_model, 1.0
+        auth = config.auth_for_key(key_id)
+        model, speed0 = config.load().tts_model, 1.0
         style = config.DEFAULT_STYLE if style is None else style
+        target: config.AuthTarget | str = auth
+        scope = auth.cache_scope()
     else:
         v = voice_for(store.get(pid) if pid else None, profile_id)
-        voice, model, key, speed0 = v.voice, v.model, v.key, v.speed
+        voice, model, speed0 = v.voice, v.model, v.speed
         style = v.style if style is None else style
-    raw = config.HOME / "previews" / f"{gemini.tts_cache_key(text, voice, style, model)}.wav"
+        target = v.auth or v.key
+        scope = v.auth.cache_scope() if v.auth else ""
+    raw = config.HOME / "previews" / f"{gemini.tts_cache_key(text, voice, style, model, scope=scope)}.wav"
     if not raw.exists():
-        gemini.synth(text, raw, voice, style, model, key=key)
+        gemini.synth(text, raw, voice, style, model, key=target)
     return _tempo(raw, config.clamp_speed(speed0 if speed is None else speed))
 
 
@@ -99,20 +107,26 @@ VERIFY_TEXT = "Voice check. This voice is ready to narrate your demos."
 
 
 def verify_profile(vid: str) -> config.VoiceProfile:
-    """Prove a saved key + voice pair works end to end and record the result."""
+    """Prove a saved credential + voice pair works end to end and record the result."""
     s = config.load()
     v = s.profile(vid)
     err = ""
     try:
-        key = config.key_value(v.key_id)
-        ids = {x["id"] for x in gemini.list_voices(key)}
-        if v.voice not in ids:
-            raise gemini.GeminiError(
-                f"This key's AI Studio project has no voice {v.voice!r}. Use a key from the "
-                "project that created the voice, or pick another voice."
-            )
-        wav = config.HOME / "previews" / f"{gemini.tts_cache_key(VERIFY_TEXT, v.voice, v.style, s.tts_model)}.wav"
-        if not wav.exists() and gemini.synth(VERIFY_TEXT, wav, v.voice, v.style, s.tts_model, key=key) < 0.5:
+        auth = config.auth_for_key(v.key_id)
+        voice_tok = config.resolve_voice_token(v)
+        if not v.stateless:
+            ids = {x["id"] for x in gemini.list_voices(auth)}
+            if v.voice not in ids:
+                raise gemini.GeminiError(
+                    f"This credential's {auth.project_label()} has no voice {v.voice!r}. "
+                    "Use a credential from the project that created the voice, or pick another voice."
+                )
+        wav = (
+            config.HOME
+            / "previews"
+            / f"{gemini.tts_cache_key(VERIFY_TEXT, voice_tok, v.style, s.tts_model, scope=auth.cache_scope())}.wav"
+        )
+        if not wav.exists() and gemini.synth(VERIFY_TEXT, wav, voice_tok, v.style, s.tts_model, key=auth) < 0.5:
             raise gemini.GeminiError("The voice returned almost no audio.")
     except (gemini.GeminiError, config.SetupNeeded, httpx.HTTPError) as e:
         err = str(e)[:400] or e.__class__.__name__
@@ -166,7 +180,7 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)
 
-    # 1. narration (Gemini TTS, cached by text+voice+style+model)
+    # 1. narration (Gemini TTS, cached by text+voice+style+model+scope)
     texts = [(s.id, s.narration) for s in p.segments if s.narration.strip()] + \
             [(f"{s.id}:after", s.after_narration) for s in steps if s.after_narration.strip()]
     audio: dict[str, tuple[pathlib.Path, float]] = {}

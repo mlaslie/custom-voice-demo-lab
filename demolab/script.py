@@ -33,7 +33,14 @@ UI buttons, or URLs that were not verified.
   paired with AGY session context and user directions.
 - `website` (Scenario 3): Live website walkthrough (e.g. `https://console.cloud.google.com`, SaaS console, or
   `localhost` app) orchestrated 100% inside Antigravity's built-in `browser` subagent — after running the
-  login onboarding check (`record_web_auth`).
+  3-layer preflight & active-identity probe (`record_web_auth`) and confirm/switch gate:
+  - `confirm_account`: active session detected (or `target_account` mismatched) — ask the user to confirm
+    (`confirm_web_auth`) or switch accounts (`prepare_web_auth_switch`) before capturing frames.
+  - `login_required`: auth wall detected (`idp_blocked`, `login_url`, `dom_login_form`, `http_auth`) — pause on
+    the login page for user sign-in inside the Browser pane.
+  - `switching_account`: running tiered logout/switch (`idp_account_chooser` vs `origin_storage_wipe`) before
+    re-verifying the new session.
+  - `authenticated` / `not_needed`: session verified and ready for live `step` frame capture & rendering.
 - `hybrid`: Combines title cards, slide segments, and live website `step` segments in one cohesive video.
 
 ## 3. Segment Format (`write_script`)
@@ -90,10 +97,11 @@ Each action guides Antigravity's `browser` subagent (and shows in Voice Demo Stu
 - `{"op": "wait_for", "value": "text/state to wait for", "seconds": 60, "ff": true, "what": "Deploying service"}`
 - `{"op": "highlight", "target": "Result panel"}` | `{"op": "verify", "value": "Expected text on page"}`
 
-When executing a `step` in Antigravity's `browser` subagent, capture clean 16:9 screenshots (`before`,
-`during`, `result`) and attach them via `record_step_frames(project_id, segment_id, frames=[...])` with
-optional `highlight` (`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`),
-`zoom_to`, or `ff_what` / `ff_elapsed` for fast-forwarded waits.
+When executing a `step` in Antigravity's `browser` subagent (only after `web_auth.status` is `authenticated` or
+`not_needed`), capture clean 16:9 screenshots (`before`, `during`, `result`) and attach them via
+`record_step_frames(project_id, segment_id, frames=[...])` with optional `highlight`
+(`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`), `zoom_to`, or `ff_what` /
+`ff_elapsed` for fast-forwarded waits.
 
 ## 4. House Style (Project `instructions` Override Defaults)
 - Open with an intro `card`: introduce what will be shown and why it matters.

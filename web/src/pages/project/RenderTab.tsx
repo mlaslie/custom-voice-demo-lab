@@ -14,9 +14,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   api,
+  effectiveWebAuthStatus,
   inAntigravitySidecar,
+  isWebAuthReady,
   sendToAntigravity,
   videoUrl,
+  webAuthAccountLabel,
   type GDriveStatus,
   type Readiness,
   type Render,
@@ -83,8 +86,29 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
   }, [p.id]);
 
   const steps = p.segments.filter((x) => x.type === "step");
-  const authOk =
-    p.web_auth?.status === "authenticated" || p.web_auth?.status === "not_needed" || p.has_login;
+  const needsWeb = p.scenario !== "slides" || Boolean(p.base_url) || steps.length > 0;
+  const authStatus = effectiveWebAuthStatus(p);
+  const authOk = isWebAuthReady(authStatus);
+  const authAccount = webAuthAccountLabel(p.web_auth);
+  const authCheckLabel =
+    authStatus === "confirm_account"
+      ? `AGY Browser login verified — confirm_account${authAccount ? ` (${authAccount})` : ""}`
+      : authStatus === "switching_account"
+        ? "AGY Browser login verified — switching_account (complete sign-in)"
+        : authStatus === "login_required"
+          ? "AGY Browser login verified — login_required (sign in inside Browser pane)"
+          : authStatus === "authenticated"
+            ? `AGY Browser login verified (${authAccount || "authenticated"})`
+            : authStatus === "not_needed"
+              ? "AGY Browser login verified (not_needed · public site)"
+              : "AGY Browser login verified (unchecked)";
+  const authFixLabel =
+    authStatus === "confirm_account"
+      ? "Confirm account in AGY Browser tab"
+      : authStatus === "switching_account" || authStatus === "login_required"
+        ? "Complete sign-in in AGY Browser tab"
+        : "AGY Browser tab";
+
   const checks = [
     {
       ok: !!s && !s.setup_needed,
@@ -99,25 +123,33 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
     {
       ok: p.segments.length > 0,
       label: "Script drafted",
-      fix: <button className="underline" onClick={() => goto("script")}>Script</button>,
+      fix: <button type="button" className="underline" onClick={() => goto("script")}>Script</button>,
     },
     {
       ok: p.script_approved,
       label: "Script approved",
-      fix: <button className="underline" onClick={() => goto("script")}>Approve on Script tab</button>,
+      fix: <button type="button" className="underline" onClick={() => goto("script")}>Approve on Script tab</button>,
     },
-    ...(steps.length
+    ...(needsWeb
       ? [
           {
             ok: authOk,
-            label: `AGY Browser login verified (${p.web_auth?.status || "unchecked"})`,
-            fix: <button className="underline" onClick={() => goto("rehearse")}>AGY Browser tab</button>,
-            soft: true,
+            label: authCheckLabel,
+            fix: (
+              <button type="button" className="underline" onClick={() => goto("rehearse")}>
+                {authFixLabel}
+              </button>
+            ),
+            soft: steps.length === 0 || authStatus === "unchecked",
           },
+        ]
+      : []),
+    ...(steps.length
+      ? [
           {
             ok: steps.every((x) => (x.frames?.length ?? 0) > 0),
             label: `Every web step has captured AGY Browser frames (${steps.filter((x) => (x.frames?.length ?? 0) > 0).length}/${steps.length})`,
-            fix: <button className="underline" onClick={() => goto("rehearse")}>AGY Browser tab</button>,
+            fix: <button type="button" className="underline" onClick={() => goto("rehearse")}>AGY Browser tab</button>,
           },
         ]
       : []),
@@ -129,13 +161,13 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
       <div className="card p-5">
         <ul className="mb-4 space-y-2">
           {checks.map((c) => (
-            <li key={c.label} className="flex items-center gap-2 text-xs sm:text-sm">
+            <li key={c.label} className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
               {c.ok ? (
-                <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
               ) : "soft" in c && c.soft ? (
-                <AlertTriangle className="size-4 shrink-0 text-amber-500" />
+                <AlertTriangle className="size-4 shrink-0 text-amber-500" aria-hidden="true" />
               ) : (
-                <Circle className="size-4 shrink-0 text-zinc-300" />
+                <Circle className="size-4 shrink-0 text-zinc-300" aria-hidden="true" />
               )}
               <span className={c.ok ? "" : "text-zinc-500"}>{c.label}</span>
               {!c.ok && "fix" in c && c.fix && (

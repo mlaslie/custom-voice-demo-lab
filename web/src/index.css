@@ -79,10 +79,12 @@
     cursor: pointer;
     @apply text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100;
   }
-  .studio-tab[aria-selected="true"] {
+  .studio-tab[aria-selected="true"],
+  .studio-tab[aria-current="page"] {
     @apply text-zinc-950 dark:text-white;
   }
-  .studio-tab[aria-selected="true"]::after {
+  .studio-tab[aria-selected="true"]::after,
+  .studio-tab[aria-current="page"]::after {
     content: "";
     position: absolute;
     inset: auto 0.5rem 0 0.5rem;

@@ -1,7 +1,7 @@
-import { ArrowLeft, BookOpenCheck, Check, ChevronDown, ExternalLink, Film, Globe, MessagesSquare, MousePointerClick, PenLine, ShieldCheck, ShieldAlert } from "lucide-react";
+import { ArrowLeft, BookOpenCheck, Check, ChevronDown, ExternalLink, Film, Globe, MessagesSquare, MousePointerClick, PenLine, RefreshCw, ShieldAlert, ShieldCheck, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { api, type Project, type Scenario, type Settings } from "../api";
+import { api, effectiveWebAuthStatus, isWebAuthReady, type Project, type Scenario, type Settings, type WebAuthStatus } from "../api";
 import { Alert, Badge, Field } from "../components/ui";
 import { PacingControl } from "../components/PacingControl";
 import RehearseTab from "./project/RehearseTab";
@@ -58,14 +58,51 @@ export default function ProjectPage() {
   if (!p) return null;
 
   const steps = p.segments.filter((s) => s.type === "step");
-  const authOk = p.web_auth?.status === "authenticated" || p.web_auth?.status === "not_needed" || p.has_login;
+  const authStatus = effectiveWebAuthStatus(p);
+  const authOk = isWebAuthReady(authStatus);
+  const needsWeb = p.scenario !== "slides" || Boolean(p.base_url) || steps.length > 0;
   const done: Record<Tab, boolean> = {
     script: p.script_approved,
-    rehearse: steps.length === 0 || (authOk && steps.every((s) => (s.frames?.length ?? 0) > 0)),
+    rehearse: !needsWeb || (authOk && steps.every((s) => (s.frames?.length ?? 0) > 0)),
     render: p.renders.length > 0,
   };
   const tab = (TABS.some((t) => t.key === params.get("tab")) ? params.get("tab") : "script") as Tab;
   const goto = (t: Tab) => setParams({ tab: t });
+
+  const headerAccount = p.web_auth?.detected_account || p.web_auth?.account_hint || "";
+  const authPill: Record<WebAuthStatus, { label: string; cls: string; icon: JSX.Element }> = {
+    authenticated: {
+      label: headerAccount ? `Signed In · ${headerAccount}` : "Signed In",
+      cls: "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-900/40 dark:text-emerald-300 dark:hover:bg-emerald-900/60",
+      icon: <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />,
+    },
+    not_needed: {
+      label: "Public Site",
+      cls: "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-900/40 dark:text-emerald-300 dark:hover:bg-emerald-900/60",
+      icon: <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />,
+    },
+    confirm_account: {
+      label: headerAccount ? `Confirm Account · ${headerAccount}` : "Confirm Account",
+      cls: "bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60",
+      icon: <UserCheck className="size-3 shrink-0" aria-hidden="true" />,
+    },
+    switching_account: {
+      label: "Switching Account",
+      cls: "bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60",
+      icon: <RefreshCw className="size-3 shrink-0" aria-hidden="true" />,
+    },
+    login_required: {
+      label: "Sign-In Needed",
+      cls: "bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60",
+      icon: <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />,
+    },
+    unchecked: {
+      label: "Login Check Needed",
+      cls: "bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60",
+      icon: <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />,
+    },
+  };
+  const headerAuth = authPill[authStatus];
 
   const voiceSpeed = (settings?.profiles.find((v) => v.id === p.profile_id) ?? settings?.active)?.speed ?? 1;
   const speed = p.speed || voiceSpeed;
@@ -75,12 +112,13 @@ export default function ProjectPage() {
   return (
     <div className="mx-auto max-w-4xl">
       <Link to="/" className="mb-2 inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200">
-        <ArrowLeft className="size-3.5" />All projects
+        <ArrowLeft className="size-3.5" aria-hidden="true" />All projects
       </Link>
 
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <input
+            aria-label="Project title"
             className="w-full bg-transparent text-xl font-semibold tracking-tight outline-none focus:underline decoration-brand-500/40"
             defaultValue={p.name}
             onBlur={(e) => e.target.value.trim() && e.target.value !== p.name && saveBrief({ name: e.target.value.trim() })}
@@ -89,13 +127,19 @@ export default function ProjectPage() {
             <Badge tone={scen.tone}>{scen.label}</Badge>
             {p.base_url && (
               <span className="inline-flex items-center gap-1 truncate max-w-64">
-                <Globe className="size-3 shrink-0" /> {p.base_url}
+                <Globe className="size-3 shrink-0" aria-hidden="true" /> {p.base_url}
               </span>
             )}
-            {(p.base_url || steps.length > 0) && (
-              authOk
-                ? <Badge tone="green"><ShieldCheck className="size-3" /> AGY Signed In</Badge>
-                : <Badge tone="amber"><ShieldAlert className="size-3" /> Login Check Needed</Badge>
+            {needsWeb && (
+              <button
+                type="button"
+                onClick={() => goto("rehearse")}
+                title="Open AGY Browser session & account controls"
+                className={`inline-flex max-w-64 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold uppercase tracking-wide transition ${headerAuth.cls}`}
+              >
+                {headerAuth.icon}
+                <span className="truncate">{headerAuth.label}</span>
+              </button>
             )}
             {p.slides.length > 0 && <span>· {p.slides.length} slides</span>}
           </div>
@@ -103,18 +147,20 @@ export default function ProjectPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={() => setResearchOpen(!researchOpen)}
             className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
           >
-            <BookOpenCheck className="size-3.5 text-emerald-600" />
+            <BookOpenCheck className="size-3.5 text-emerald-600" aria-hidden="true" />
             Research ({p.research?.length ?? 0})
-            <ChevronDown className={`size-3.5 transition ${researchOpen ? "rotate-180" : ""}`} />
+            <ChevronDown className={`size-3.5 transition ${researchOpen ? "rotate-180" : ""}`} aria-hidden="true" />
           </button>
           <button
+            type="button"
             onClick={() => setBriefOpen(!briefOpen)}
             className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-brand-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-brand-100"
           >
-            Brief & voice <ChevronDown className={`size-3.5 transition ${briefOpen ? "rotate-180" : ""}`} />
+            Brief & voice <ChevronDown className={`size-3.5 transition ${briefOpen ? "rotate-180" : ""}`} aria-hidden="true" />
           </button>
         </div>
       </div>
