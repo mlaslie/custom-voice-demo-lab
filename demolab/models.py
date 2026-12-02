@@ -207,6 +207,8 @@ class Project(BaseModel):
     slides: list[str] = []     # file names under slides/
     script_approved: bool = False
     has_login: bool = False    # True when web_auth.status in ("authenticated", "not_needed")
+    archived: bool = False
+    archived_at: float = 0
     checks: list[Check] = []
     renders: list[Render] = []
     created_at: float = Field(default_factory=time.time)

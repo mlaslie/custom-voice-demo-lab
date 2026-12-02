@@ -631,3 +631,67 @@ def test_mcp_app_resource_ipc_token_and_base64_frames(tmp_path, monkeypatch):
     assert len(saved_frames) == 2
     with Image.open(store.sub(pid, "frames") / saved_frames[0]["file"]) as im:
         assert im.size == (1920, 1080)
+
+
+def test_project_status_filtering_and_bulk_archive_unarchive_delete(tmp_path, monkeypatch):
+    """Verify Active / Archived / All project filtering and bulk archive, unarchive, and delete actions."""
+    from demolab import api, config, mcp_server, store
+
+    monkeypatch.setenv("DEMOLAB_FAKE_GEMINI", "1")
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(config, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setattr(store, "ROOT", tmp_path / "projects")
+
+    c = TestClient(api.app, base_url="http://127.0.0.1")
+    monkeypatch.setattr(
+        mcp_server.client,
+        "call",
+        lambda method, path, **kw: c.request(method, path, **kw).json(),
+    )
+
+    p1 = c.post("/api/projects", json={"name": "Alpha Demo"}).json()["id"]
+    p2 = c.post("/api/projects", json={"name": "Beta Demo"}).json()["id"]
+    p3 = c.post("/api/projects", json={"name": "Gamma Demo"}).json()["id"]
+
+    assert {x["id"] for x in c.get("/api/projects?status=active").json()} == {p1, p2, p3}
+    assert c.get("/api/projects?status=archived").json() == []
+
+    # 1. Bulk archive Alpha and Beta
+    r_arch = c.post("/api/projects/bulk", json={"project_ids": [p1, p2, p1], "action": "archive"})
+    assert r_arch.status_code == 200
+    assert r_arch.json() == {"action": "archive", "affected": [p1, p2], "count": 2}
+
+    active_list = c.get("/api/projects?status=active").json()
+    archived_list = c.get("/api/projects?status=archived").json()
+    all_list = c.get("/api/projects?status=all").json()
+    assert [x["id"] for x in active_list] == [p3]
+    assert {x["id"] for x in archived_list} == {p1, p2}
+    assert all(x["archived"] is True and x["archived_at"] > 0 for x in archived_list)
+    assert {x["id"] for x in all_list} == {p1, p2, p3}
+
+    # MCP list_projects defaults to Active and supports Archived / All
+    assert [x["id"] for x in mcp_server.list_projects()] == [p3]
+    assert {x["id"] for x in mcp_server.list_projects("archived")} == {p1, p2}
+    assert {x["id"] for x in mcp_server.list_projects("all")} == {p1, p2, p3}
+
+    # 2. Bulk unarchive Beta
+    r_unarch = mcp_server.bulk_update_projects([p2], "unarchive")
+    assert r_unarch == {"action": "unarchive", "affected": [p2], "count": 1}
+    assert {x["id"] for x in c.get("/api/projects?status=active").json()} == {p2, p3}
+    assert [x["id"] for x in c.get("/api/projects?status=archived").json()] == [p1]
+    assert store.get(p2).archived is False and store.get(p2).archived_at == 0
+
+    # 3. Single-project PATCH archive / unarchive
+    r_patch = c.patch(f"/api/projects/{p3}", json={"archived": True})
+    assert r_patch.status_code == 200 and r_patch.json()["archived"] is True
+    c.patch(f"/api/projects/{p3}", json={"archived": False}).raise_for_status()
+    assert store.get(p3).archived is False
+
+    # 4. Reject invalid/traversal project IDs; bulk delete Alpha and Beta
+    assert c.post("/api/projects/bulk", json={"project_ids": ["../bad"], "action": "delete"}).status_code == 404
+    r_del = c.post("/api/projects/bulk", json={"project_ids": [p1, p2], "action": "delete"})
+    assert r_del.status_code == 200
+    assert r_del.json() == {"action": "delete", "affected": [p1, p2], "count": 2}
+    assert [x["id"] for x in c.get("/api/projects").json()] == [p3]
+    assert not (tmp_path / "projects" / p1).exists()
+    assert not (tmp_path / "projects" / p2).exists()

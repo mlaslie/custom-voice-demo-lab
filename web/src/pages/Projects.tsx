@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   BookOpenCheck,
   CloudUpload,
   Download,
@@ -16,8 +18,9 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   api,
@@ -27,6 +30,7 @@ import {
   sendToAntigravity,
   videoUrl,
   type GDriveStatus,
+  type ProjectFilterStatus,
   type ProjectSummary,
   type RenderDetail,
   type Scenario,
@@ -43,6 +47,12 @@ const SCENARIO_BADGE: Record<Scenario, { label: string; tone: "blue" | "amber" |
 };
 
 type ResFilter = "all" | "4k" | "1080p";
+
+const STATUS_OPTIONS: { value: ProjectFilterStatus; label: string }[] = [
+  { value: "active", label: "Active" },
+  { value: "archived", label: "Archived" },
+  { value: "all", label: "All" },
+];
 
 const DRIVE_FOLDER_ID_KEY = "demolab_drive_folder_id";
 function loadSavedDriveFolderId(): string {
@@ -119,8 +129,12 @@ function renderWebAuthBadge(p: ProjectSummary) {
 export default function Projects({ settings }: { settings: Settings | null }) {
   const [list, setList] = useState<ProjectSummary[] | null>(null);
   const [gdrive, setGdrive] = useState<GDriveStatus | null>(null);
+  const [statusFilter, setStatusFilter] = useState<ProjectFilterStatus>("active");
   const [query, setQuery] = useState("");
   const [resFilter, setResFilter] = useState<ResFilter>("all");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [playingKey, setPlayingKey] = useState("");
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");
@@ -129,8 +143,28 @@ export default function Projects({ settings }: { settings: Settings | null }) {
   const [driveBusy, setDriveBusy] = useState(false);
   const [refreshingFolders, setRefreshingFolders] = useState(false);
 
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const lastClickedIdRef = useRef<string | null>(null);
+  const shiftKeyRef = useRef(false);
+
   const load = useCallback(() => {
-    api.projects().then((res) => { setList(res); setErr(""); }).catch((e) => setErr(e.message));
+    api
+      .projects("all")
+      .then((res) => {
+        setList(res);
+        setErr("");
+        const existing = new Set(res.map((p) => p.id));
+        setSelectedIds((prev) => {
+          let changed = false;
+          const next = new Set<string>();
+          prev.forEach((id) => {
+            if (existing.has(id)) next.add(id);
+            else changed = true;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch((e) => setErr(e.message));
   }, []);
 
   const refreshGdrive = useCallback(() => {
@@ -163,10 +197,19 @@ export default function Projects({ settings }: { settings: Settings | null }) {
     showToast("Sent prompt to Antigravity chat.");
   };
 
+  const counts = useMemo(() => {
+    const all = list?.length ?? 0;
+    const archived = list?.filter((p) => Boolean(p.archived)).length ?? 0;
+    return { active: all - archived, archived, all };
+  }, [list]);
+
   const filtered = useMemo(() => {
     if (!list) return null;
     const q = query.trim().toLowerCase();
     return list.filter((p) => {
+      const isArchived = Boolean(p.archived);
+      if (statusFilter === "active" && isArchived) return false;
+      if (statusFilter === "archived" && !isArchived) return false;
       const renders = p.renders_detail ?? [];
       if (resFilter !== "all") {
         const hasRes = renders.some((r) => (r.resolution || "1080p") === resFilter);
@@ -176,7 +219,116 @@ export default function Projects({ settings }: { settings: Settings | null }) {
       const hay = `${p.name} ${p.goal} ${p.base_url} ${renders.map((r) => r.file).join(" ")}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [list, query, resFilter]);
+  }, [list, statusFilter, query, resFilter]);
+
+  const visibleIds = useMemo(() => (filtered ?? []).map((p) => p.id), [filtered]);
+  const selectedProjects = useMemo(
+    () => (list ?? []).filter((p) => selectedIds.has(p.id)),
+    [list, selectedIds],
+  );
+  const selectedActiveIds = useMemo(
+    () => selectedProjects.filter((p) => !p.archived).map((p) => p.id),
+    [selectedProjects],
+  );
+  const selectedArchivedIds = useMemo(
+    () => selectedProjects.filter((p) => Boolean(p.archived)).map((p) => p.id),
+    [selectedProjects],
+  );
+  const visibleSelectedCount = useMemo(
+    () => visibleIds.filter((id) => selectedIds.has(id)).length,
+    [visibleIds, selectedIds],
+  );
+  const allVisibleSelected = visibleIds.length > 0 && visibleSelectedCount === visibleIds.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const handleStatusChange = (nextStatus: ProjectFilterStatus) => {
+    setStatusFilter(nextStatus);
+    setSelectedIds(new Set());
+    lastClickedIdRef.current = null;
+  };
+
+  const toggleSelectOne = (id: string, shiftKey = false) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const shouldSelect = !next.has(id);
+      if (shiftKey && lastClickedIdRef.current && visibleIds.includes(lastClickedIdRef.current)) {
+        const a = visibleIds.indexOf(lastClickedIdRef.current);
+        const b = visibleIds.indexOf(id);
+        if (a !== -1 && b !== -1) {
+          const [start, end] = a < b ? [a, b] : [b, a];
+          for (let i = start; i <= end; i += 1) {
+            if (shouldSelect) next.add(visibleIds[i]);
+            else next.delete(visibleIds[i]);
+          }
+          lastClickedIdRef.current = id;
+          return next;
+        }
+      }
+      if (shouldSelect) next.add(id);
+      else next.delete(id);
+      lastClickedIdRef.current = id;
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        visibleIds.forEach((id) => next.delete(id));
+      } else {
+        visibleIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const runBulkAction = async (ids: string[], action: "archive" | "unarchive" | "delete") => {
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    setErr("");
+    try {
+      const res = await api.bulkProjects(ids, action);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      load();
+      const noun = res.count === 1 ? "project" : "projects";
+      if (action === "archive") showToast(`Archived ${res.count} ${noun}.`);
+      else if (action === "unarchive") showToast(`Restored ${res.count} ${noun} to Active.`);
+      else showToast(`Deleted ${res.count} ${noun}.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleToggleSingleArchive = async (p: ProjectSummary) => {
+    setErr("");
+    try {
+      const targetArchived = !p.archived;
+      await api.patchProject(p.id, { archived: targetArchived });
+      setSelectedIds((prev) => {
+        if (!prev.has(p.id)) return prev;
+        const next = new Set(prev);
+        next.delete(p.id);
+        return next;
+      });
+      load();
+      showToast(targetArchived ? `Archived "${p.name}".` : `Restored "${p.name}" to Active.`);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
 
   const handleSaveAs = async (projectId: string, renderIdx: number) => {
     setErr("");
@@ -267,8 +419,45 @@ export default function Projects({ settings }: { settings: Settings | null }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            role="group"
+            aria-label="Filter by project status"
+          >
+            {STATUS_OPTIONS.map((opt) => {
+              const active = statusFilter === opt.value;
+              const count = counts[opt.value];
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleStatusChange(opt.value)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    active
+                      ? "bg-brand-600 text-white shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {list !== null && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                        active
+                          ? "bg-white/20 text-white"
+                          : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
             <input
               type="search"
               value={query}
@@ -278,7 +467,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              className="input w-48 !py-1.5 !pl-8 text-xs sm:w-56"
+              className="input w-44 !py-1.5 !pl-8 text-xs sm:w-52"
             />
           </div>
 
@@ -291,6 +480,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
               <button
                 key={r}
                 type="button"
+                aria-pressed={resFilter === r}
                 onClick={() => setResFilter(r)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                   resFilter === r
@@ -298,7 +488,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                     : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                 }`}
               >
-                {r === "all" ? "All" : r === "4k" ? "4K" : "1080p"}
+                {r === "all" ? "All res" : r === "4k" ? "4K" : "1080p"}
               </button>
             ))}
           </div>
@@ -323,8 +513,80 @@ export default function Projects({ settings }: { settings: Settings | null }) {
           </div>
         </Alert>
       )}
-      {toast && <Alert tone="blue">{toast}</Alert>}
-      {err && <Alert>{err}</Alert>}
+      <div role="status" aria-live="polite">{toast && <Alert tone="blue">{toast}</Alert>}</div>
+      <div role="alert">{err && <Alert>{err}</Alert>}</div>
+
+      {((filtered && filtered.length > 0) || selectedIds.size > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex min-h-8 cursor-pointer items-center gap-2.5 text-xs font-medium text-zinc-700 select-none dark:text-zinc-200">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                className="checkbox-custom"
+                checked={allVisibleSelected}
+                disabled={visibleIds.length === 0 || bulkBusy}
+                onChange={toggleSelectAllVisible}
+              />
+              <span>
+                {selectedIds.size > 0
+                  ? `${selectedIds.size} project${selectedIds.size === 1 ? "" : "s"} selected`
+                  : `Select all (${visibleIds.length})`}
+              </span>
+            </label>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => setSelectedIds(new Set())}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+              >
+                <X className="size-3" aria-hidden="true" /> Clear
+              </button>
+            )}
+          </div>
+
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedActiveIds.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  busy={bulkBusy}
+                  icon={<Archive className="size-3.5" aria-hidden="true" />}
+                  onClick={() => void runBulkAction(selectedActiveIds, "archive")}
+                >
+                  Archive ({selectedActiveIds.length})
+                </Button>
+              )}
+              {selectedArchivedIds.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  busy={bulkBusy}
+                  icon={<ArchiveRestore className="size-3.5" aria-hidden="true" />}
+                  onClick={() => void runBulkAction(selectedArchivedIds, "unarchive")}
+                >
+                  Unarchive ({selectedArchivedIds.length})
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                busy={bulkBusy}
+                icon={<Trash2 className="size-3.5" aria-hidden="true" />}
+                className="bg-red-600 text-white hover:bg-red-700 dark:hover:bg-red-700"
+                onClick={() => setBulkDeleteOpen(true)}
+              >
+                Delete ({selectedIds.size})
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {list && list.length === 0 && (
         <Empty icon={<Presentation className="size-6" />} title="No generated demos yet">
@@ -345,14 +607,34 @@ export default function Projects({ settings }: { settings: Settings | null }) {
       )}
 
       {filtered && filtered.length === 0 && list && list.length > 0 && (
-        <div className="card p-6 text-center text-xs text-zinc-500">
-          No projects match the current filter.
+        <div className="card space-y-2 p-6 text-center text-xs text-zinc-500">
+          <p>
+            {query.trim() || resFilter !== "all"
+              ? "No projects match the current filter."
+              : statusFilter === "archived"
+                ? "No archived projects."
+                : "No active projects right now."}
+          </p>
+          {!query.trim() && resFilter === "all" && statusFilter === "active" && counts.archived > 0 && (
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon={<Archive className="size-3.5" aria-hidden="true" />}
+                onClick={() => handleStatusChange("archived")}
+              >
+                View Archived ({counts.archived})
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
       <div className="grid gap-3 md:grid-cols-2">
         {filtered?.map((p) => {
           const scen = SCENARIO_BADGE[p.scenario || "slides"] ?? SCENARIO_BADGE.slides;
+          const isSelected = selectedIds.has(p.id);
           const allRenders = [...(p.renders_detail ?? [])].reverse();
           const shownRenders =
             resFilter === "all"
@@ -360,21 +642,68 @@ export default function Projects({ settings }: { settings: Settings | null }) {
               : allRenders.filter((r) => (r.resolution || "1080p") === resFilter);
 
           return (
-            <article key={p.id} className="card flex flex-col gap-3 p-4">
+            <article
+              key={p.id}
+              className={`card flex flex-col gap-3 p-4 transition ${
+                isSelected
+                  ? "border-brand-500 ring-2 ring-brand-500/20 dark:border-brand-500"
+                  : p.archived
+                    ? "opacity-90"
+                    : ""
+              }`}
+            >
               <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <Link
-                    to={`/projects/${p.id}`}
-                    className="block truncate text-sm font-semibold leading-snug hover:text-brand-600 dark:hover:text-brand-400"
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <label
+                    className="-m-1.5 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center p-1.5"
+                    onPointerDown={(e) => {
+                      shiftKeyRef.current = e.shiftKey;
+                    }}
                   >
-                    {p.name}
-                  </Link>
-                  <p className="mt-0.5 truncate text-xs text-zinc-500">
-                    {p.segments} segment{p.segments === 1 ? "" : "s"} · Voice: {voiceLabel(p.profile_id)}
-                  </p>
+                    <input
+                      type="checkbox"
+                      className="checkbox-custom"
+                      checked={isSelected}
+                      aria-label={`Select ${p.name}`}
+                      onChange={() => {
+                        const withShift = shiftKeyRef.current;
+                        shiftKeyRef.current = false;
+                        toggleSelectOne(p.id, withShift);
+                      }}
+                    />
+                  </label>
+                  <div className="min-w-0">
+                    <Link
+                      to={`/projects/${p.id}`}
+                      className="block truncate text-sm font-semibold leading-snug hover:text-brand-600 dark:hover:text-brand-400"
+                    >
+                      {p.name}
+                    </Link>
+                    <p className="mt-0.5 truncate text-xs text-zinc-500">
+                      {p.segments} segment{p.segments === 1 ? "" : "s"} · Voice: {voiceLabel(p.profile_id)}
+                    </p>
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                  {p.archived && (
+                    <Badge tone="zinc">
+                      <Archive className="size-3 shrink-0" aria-hidden="true" /> Archived
+                    </Badge>
+                  )}
                   <Badge tone={scen.tone}>{scen.label}</Badge>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleSingleArchive(p)}
+                    className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                    title={p.archived ? "Restore to Active" : "Archive project"}
+                    aria-label={p.archived ? `Unarchive ${p.name}` : `Archive ${p.name}`}
+                  >
+                    {p.archived ? (
+                      <ArchiveRestore className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Archive className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setDeleteTarget({ id: p.id, name: p.name })}
@@ -382,7 +711,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                     title="Delete project"
                     aria-label={`Delete ${p.name}`}
                   >
-                    <Trash2 className="size-4" />
+                    <Trash2 className="size-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -528,10 +857,33 @@ export default function Projects({ settings }: { settings: Settings | null }) {
         onConfirm={() => {
           if (!deleteTarget) return;
           const id = deleteTarget.id;
-          api.deleteProject(id).then(() => {
-            setDeleteTarget(null);
-            load();
-          }).catch((e) => setErr((e as Error).message));
+          api
+            .deleteProject(id)
+            .then(() => {
+              setDeleteTarget(null);
+              setSelectedIds((prev) => {
+                if (!prev.has(id)) return prev;
+                const next = new Set(prev);
+                next.delete(id);
+                return next;
+              });
+              load();
+            })
+            .catch((e) => setErr((e as Error).message));
+        }}
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`Delete ${selectedIds.size} project${selectedIds.size === 1 ? "" : "s"}`}
+        body={`Delete ${selectedIds.size} selected project${selectedIds.size === 1 ? "" : "s"}? Their scripts, slides, and audio caches will be permanently removed; rendered MP4 videos remain on disk.`}
+        confirmLabel={`Delete ${selectedIds.size} Project${selectedIds.size === 1 ? "" : "s"}`}
+        busy={bulkBusy}
+        onCancel={() => setBulkDeleteOpen(false)}
+        onConfirm={() => {
+          const ids = Array.from(selectedIds);
+          setBulkDeleteOpen(false);
+          void runBulkAction(ids, "delete");
         }}
       />
 

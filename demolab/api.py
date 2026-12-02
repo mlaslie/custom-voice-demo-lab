@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Literal
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -29,7 +30,7 @@ CORS_HEADERS = {
     "Access-Control-Allow-Private-Network": "true",
 }
 
-app = FastAPI(title="Voice Demo Lab", version="0.9.0")
+app = FastAPI(title="Voice Demo Lab", version="0.9.1")
 
 
 @app.middleware("http")
@@ -102,7 +103,7 @@ async def gemini_error(_, e: gemini.GeminiError):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "app": "demolab", "version": "0.9.0"}
+    return {"ok": True, "app": "demolab", "version": app.version}
 
 
 class UiStateIn(BaseModel):
@@ -597,10 +598,33 @@ def _render_size(file_path: str) -> int:
         return 0
 
 
+ProjectFilterStatus = Literal["all", "active", "archived"]
+ProjectBulkAction = Literal["archive", "unarchive", "delete"]
+
+
 @app.get("/api/projects")
-def list_projects():
+def list_projects(status: ProjectFilterStatus = "all"):
+    items = store.list_projects()
+    if status == "active":
+        items = [p for p in items if not p.archived]
+    elif status == "archived":
+        items = [p for p in items if p.archived]
     return [
-        p.model_dump(include={"id", "name", "scenario", "base_url", "goal", "resolution", "profile_id", "updated_at", "script_approved"})
+        p.model_dump(
+            include={
+                "id",
+                "name",
+                "scenario",
+                "base_url",
+                "goal",
+                "resolution",
+                "profile_id",
+                "archived",
+                "archived_at",
+                "updated_at",
+                "script_approved",
+            }
+        )
         | {
             "segments": len(p.segments),
             "renders": len(p.renders),
@@ -627,8 +651,55 @@ def list_projects():
             "web_auth_status": p.web_auth.status,
             "web_auth_account": p.web_auth.detected_account or p.web_auth.account_hint,
         }
-        for p in store.list_projects()
+        for p in items
     ]
+
+
+class BulkProjectsIn(BaseModel):
+    project_ids: list[str]
+    action: ProjectBulkAction
+
+
+@app.post("/api/projects/bulk")
+def bulk_projects(b: BulkProjectsIn):
+    seen: set[str] = set()
+    cleaned_ids: list[str] = []
+    for raw_id in b.project_ids:
+        pid = raw_id.strip()
+        if not pid or pid in seen:
+            continue
+        store.pdir(pid)  # validates prj_ prefix and rejects path traversal
+        seen.add(pid)
+        cleaned_ids.append(pid)
+    if not cleaned_ids:
+        raise ValueError("Select at least one project.")
+
+    affected: list[str] = []
+    if b.action == "delete":
+        for pid in cleaned_ids:
+            try:
+                store.get(pid)
+            except KeyError:
+                continue
+            store.delete(pid)
+            affected.append(pid)
+        return {"action": "delete", "affected": affected, "count": len(affected)}
+
+    target_archived = b.action == "archive"
+    now = time.time()
+    for pid in cleaned_ids:
+        try:
+            store.mutate(
+                pid,
+                lambda p, arch=target_archived, ts=now: (
+                    setattr(p, "archived", arch),
+                    setattr(p, "archived_at", ts if arch else 0),
+                ),
+            )
+            affected.append(pid)
+        except KeyError:
+            continue
+    return {"action": b.action, "affected": affected, "count": len(affected)}
 
 
 @app.post("/api/projects")
@@ -661,6 +732,7 @@ class ProjectPatch(BaseModel):
     speed: float | None = None
     voice_id: str | None = None
     voice_style: str | None = None
+    archived: bool | None = None
 
 
 @app.patch("/api/projects/{pid}")
@@ -668,6 +740,8 @@ def patch_project(pid: str, b: ProjectPatch):
     changes = b.model_dump(exclude_none=True)
     if changes.get("speed"):              # 0 = use the voice profile's speed
         changes["speed"] = config.clamp_speed(changes["speed"])
+    if "archived" in changes:
+        changes["archived_at"] = time.time() if changes["archived"] else 0
     return store.mutate(pid, lambda p: [setattr(p, k, v) for k, v in changes.items()])
 
 

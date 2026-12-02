@@ -354,6 +354,9 @@ export interface GDriveStatus {
   updated_at: number;
 }
 
+export type ProjectFilterStatus = "active" | "archived" | "all";
+export type ProjectBulkAction = "archive" | "unarchive" | "delete";
+
 export interface Project {
   id: string;
   name: string;
@@ -376,6 +379,8 @@ export interface Project {
   slides: string[];
   script_approved: boolean;
   has_login: boolean;
+  archived?: boolean;
+  archived_at?: number;
   checks: Check[];
   renders: Render[];
   updated_at: number;
@@ -394,6 +399,8 @@ export interface ProjectSummary {
   goal: string;
   resolution?: "" | Resolution;
   profile_id?: string;
+  archived?: boolean;
+  archived_at?: number;
   updated_at: number;
   script_approved: boolean;
   segments: number;
@@ -672,7 +679,13 @@ export const api = {
   audioCaptureStatus: () => req<AudioCaptureTelemetry>("GET", "/api/audio/capture/status"),
   stopAudioCapture: () => req<AudioCaptureStopResult>("POST", "/api/audio/capture/stop"),
 
-  projects: () => req<ProjectSummary[]>("GET", "/api/projects"),
+  projects: (status: ProjectFilterStatus = "all") =>
+    req<ProjectSummary[]>("GET", status === "all" ? "/api/projects" : `/api/projects?status=${status}`),
+  bulkProjects: (project_ids: string[], action: ProjectBulkAction) =>
+    req<{ action: ProjectBulkAction; affected: string[]; count: number }>("POST", "/api/projects/bulk", {
+      project_ids,
+      action,
+    }),
   project: (id: string) => req<Project>("GET", `/api/projects/${id}`),
   patchProject: (id: string, b: Partial<Project>) => req<Project>("PATCH", `/api/projects/${id}`, b),
   deleteProject: (id: string) => req("DELETE", `/api/projects/${id}`),

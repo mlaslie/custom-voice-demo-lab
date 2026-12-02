@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpenCheck, Check, ChevronDown, ExternalLink, Film, Globe, MessagesSquare, MousePointerClick, PenLine, RefreshCw, ShieldAlert, ShieldCheck, UserCheck } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, BookOpenCheck, Check, ChevronDown, ExternalLink, Film, Globe, MessagesSquare, MousePointerClick, PenLine, RefreshCw, ShieldAlert, ShieldCheck, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, effectiveWebAuthStatus, isWebAuthReady, type Project, type Scenario, type Settings, type WebAuthStatus } from "../api";
@@ -125,6 +125,20 @@ export default function ProjectPage() {
           />
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
             <Badge tone={scen.tone}>{scen.label}</Badge>
+            {p.archived && (
+              <Badge tone="zinc">
+                <Archive className="size-3 shrink-0" aria-hidden="true" /> Archived
+              </Badge>
+            )}
+            {p.archived && (
+              <button
+                type="button"
+                onClick={() => saveBrief({ archived: false })}
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              >
+                <ArchiveRestore className="size-3 shrink-0" aria-hidden="true" /> Restore to Active
+              </button>
+            )}
             {p.base_url && (
               <span className="inline-flex items-center gap-1 truncate max-w-64">
                 <Globe className="size-3 shrink-0" aria-hidden="true" /> {p.base_url}

@@ -13,6 +13,8 @@
 
 :root {
   --brand-accent: #1a73e8;
+  --icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'></polyline></svg>");
+  --icon-dash: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'><line x1='5' y1='12' x2='19' y2='12'></line></svg>");
 }
 
 @media (prefers-color-scheme: dark) {
@@ -89,6 +91,65 @@
     position: absolute;
     inset: auto 0.5rem 0 0.5rem;
     border-block-end: 3px solid var(--brand-accent);
+  }
+  .checkbox-custom {
+    --checkbox-size: 1.125rem;
+    --checkbox-icon-size: 0.72rem;
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    inline-size: var(--checkbox-size);
+    aspect-ratio: 1;
+    margin: 0;
+    border-radius: 0.3rem;
+    border: 1.75px solid #a1a1aa;
+    background-color: #ffffff;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .dark .checkbox-custom {
+    border-color: #52525b;
+    background-color: #09090b;
+  }
+  .checkbox-custom::before {
+    content: "";
+    inline-size: var(--checkbox-icon-size);
+    aspect-ratio: 1;
+    background-color: #ffffff;
+    mask: var(--checkbox-icon) no-repeat center / contain;
+    -webkit-mask: var(--checkbox-icon) no-repeat center / contain;
+    scale: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .checkbox-custom::before {
+      transition: scale 140ms ease;
+    }
+  }
+  @media (forced-colors: active) {
+    .checkbox-custom:is(:checked, :indeterminate) {
+      background-color: Highlight;
+      border-color: Highlight;
+    }
+    .checkbox-custom::before {
+      background-color: HighlightText;
+    }
+  }
+  .checkbox-custom:checked {
+    --checkbox-icon: var(--icon-check);
+    background-color: var(--color-brand-600);
+    border-color: var(--color-brand-600);
+  }
+  .checkbox-custom:indeterminate {
+    --checkbox-icon: var(--icon-dash);
+    background-color: var(--color-brand-600);
+    border-color: var(--color-brand-600);
+  }
+  .checkbox-custom:is(:checked, :indeterminate)::before {
+    scale: 1;
+  }
+  .checkbox-custom:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
   }
 }
 

@@ -34,7 +34,7 @@ STUDIO_APP_URI = "ui://voice-demo-lab/studio.html"
 
 mcp = MCPServer(
     "voice-demo-lab",
-    version="0.9.0",
+    version="0.9.1",
     instructions=(
         "Voice Demo Lab is a self-contained embedded plugin for Google Antigravity and Claude Desktop App that "
         "automates grounded, narrated 1080p/4K demo/overview videos from slides (created in session or user-provided "
@@ -102,6 +102,7 @@ def _summary(p: dict, decks: bool = False) -> dict:
         "resolution": p.get("resolution") or "(settings default)",
         "voice_profile": p.get("profile_id") or "(active profile)",
         "speed": p.get("speed") or "(the voice's)",
+        "archived": bool(p.get("archived", False)),
         "script_approved": p["script_approved"],
         "web_auth": p.get("web_auth", {"status": "unchecked"}),
         "research_summary": p.get("research_summary", ""),
@@ -510,9 +511,22 @@ def use_voice_profile(profile: str, project_id: str = "") -> dict:
 
 
 @mcp.tool(annotations=READ)
-def list_projects() -> list:
-    """List all demo video projects, most recently updated first."""
-    return client.call("GET", "/api/projects")
+def list_projects(status: str = "active") -> list:
+    """List demo video projects, most recently updated first.
+    `status`: `'active'` (default — excludes archived projects), `'archived'`, or `'all'`."""
+    clean = status.strip().lower() or "active"
+    if clean not in ("active", "archived", "all"):
+        raise ValueError("status must be 'active', 'archived', or 'all'.")
+    return client.call("GET", f"/api/projects?status={clean}")
+
+
+@mcp.tool()
+def bulk_update_projects(project_ids: list[str], action: str) -> dict:
+    """Archive, unarchive, or delete multiple projects at once (`action`: `'archive'`, `'unarchive'`, or `'delete'`)."""
+    clean_action = action.strip().lower()
+    if clean_action not in ("archive", "unarchive", "delete"):
+        raise ValueError("action must be 'archive', 'unarchive', or 'delete'.")
+    return client.call("POST", "/api/projects/bulk", json={"project_ids": project_ids, "action": clean_action})
 
 
 @mcp.tool()
@@ -783,9 +797,10 @@ def update_project(
     resolution: str | None = None,
     voice_style: str | None = None,
     speed: float | None = None,
+    archived: bool | None = None,
     decks: list[str] | None = None,
 ) -> dict:
-    """Update project metadata, resolution (`'1080p'`, `'4k'`, or `''`), pacing (`speed` 0.7..1.4), `voice_style`, or attach more decks."""
+    """Update project metadata, `archived` state, resolution (`'1080p'`, `'4k'`, or `''`), pacing (`speed` 0.7..1.4), `voice_style`, or attach more decks."""
     body = {
         k: v
         for k, v in dict(
@@ -800,6 +815,7 @@ def update_project(
             resolution=resolution,
             voice_style=voice_style,
             speed=speed,
+            archived=archived,
         ).items()
         if v is not None
     }
