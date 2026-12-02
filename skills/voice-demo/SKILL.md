@@ -75,36 +75,32 @@ Call `start_demo`:
 
 ---
 
-### Step 4: Built-In Browser Identity & Session Probe, Account Gate & Switch Flow (Mandatory for Website & Hybrid Demos)
-Whenever `base_url` is set (`scenario` is `"website"` or `"hybrid"`), complete this 4-layer workflow **BEFORE writing live UI assumptions or capturing step frames** (Layer 4 is Step Frame Capture in Step 7, blocked until `web_auth.status` is `"authenticated"` or `"not_needed"`):
+### Step 4: Pre-Demo Browser Launch, Login / Account Confirmation & Quick Check (Mandatory Prior to Any Web UI or Hybrid Demo)
+Whenever `base_url` is set (`scenario` is `"website"` or `"hybrid"`), you **MUST** launch the browser and confirm the user's logged-in account **PRIOR to** writing the demo script (`write_script`) or capturing demo frames (`record_step_frames` — both tools enforce a hard gate until `web_auth.status` is `"authenticated"` or `"not_needed"`):
 
-#### Layer 1: 3-Layer Logged-Out + Active-Identity Preflight Probe
-1. **Use the host's built-in browser** (in Google Antigravity: `invoke_subagent(TypeName="browser", Model="flash", ...)`; in Claude Desktop App: Claude Desktop's built-in side-panel browser tools):
+#### Layer 1: Launch Built-In Browser & Inspect Login / Active Account
+1. **Launch the host's built-in browser** (in Google Antigravity: `invoke_subagent(TypeName="browser", Model="flash", ...)`; in Claude Desktop App: Claude Desktop's built-in side-panel browser tools):
    - Navigate to `base_url` and check all three logged-out signals (**never** enter credentials, and **never** inspect or extract passwords, cookies, or auth tokens):
      - **(a) Host-level auth block (`idp_blocked`)**: `NAVIGATION_NEEDS_PERMISSION` or `BROWSER_HOST_FACTS` blocked origins such as `accounts.google.com`, `login.microsoftonline.com`, Okta, Auth0, or GitHub login.
      - **(b) URL / HTTP status redirects (`login_url` / `http_auth`)**: redirects to `/login`, `/signin`, `/sso`, `/auth`, or `/oauth`, or `401`/`403` responses.
      - **(c) DOM / Accessibility HUD signals (`dom_login_form`)**: visible `<input type="password">`, `"Sign in"` / `"Continue with SSO"` CTAs, or missing authenticated app chrome.
    - **If signed in (Active-Identity Extraction)**:
      - Extract `detected_account` (visible email/handle from the top-bar account button or profile menu) and `detected_org_or_project` (visible GCP project, `project=` query param, org, or workspace label).
-     - Capture a clean 16:9 preflight screenshot on `base_url` (`screenshot_path` or `screenshot_b64`) and inspect the live landing navigation & visible features so the script matches real UI.
+     - Capture a clean 16:9 preflight screenshot on `base_url` (`screenshot_path` or `screenshot_b64`).
    - **If public website requiring no login**:
      - Capture a clean 16:9 preflight screenshot (`screenshot_path` or `screenshot_b64`) and call `record_web_auth(project_id, status="not_needed", checked_url=base_url, ...)`.
 
-#### Layer 2: Explicit Confirm-or-Switch Account Gate at Kickoff
-- **If logged out (`login_required`)**:
-  1. Call `record_web_auth(project_id, status="login_required", checked_url=base_url, auth_wall_kind=<"idp_blocked" | "login_url" | "dom_login_form" | "http_auth">, login_url=<redirected login URL if any>, screenshot_path=<preflight path if on allowed domain>, notes="Waiting for user sign-in in AGY Browser pane")`.
-  2. Leave the Antigravity Browser tab on the login screen.
-  3. Ask the user in plain text to sign in directly inside the **Antigravity Browser pane** and reply once they are logged in.
-  4. **STOP calling tools and wait** for the user's reply.
-  5. When they reply, resume the **same** `browser` subagent via `send_message(Recipient=browser_conv_id, ...)` to re-run the Layer 1 probe + active-identity extraction and capture a fresh preflight `screenshot_path`.
-- **If already signed in**:
-  - Note: `record_web_auth(status="authenticated", ...)` automatically downgrades to `"confirm_account"` if `target_account` is set and doesn't match `detected_account` / `detected_org_or_project` / `account_hint` (unless `confirm_override=True`).
-  - Unless the user already explicitly confirmed that account (or `target_account` was set and matched cleanly with `status="authenticated"`):
-    1. Call `record_web_auth(project_id, status="confirm_account", checked_url=base_url, detected_account=..., detected_org_or_project=..., screenshot_path=...)`.
-    2. Call `ask_question` summarizing the detected account/project and offering these exact choices:
-       - **`Continue with <detected_account>`** (recommended when it matches) -> call `confirm_web_auth(project_id)` (pass `target_account` only if updating the expected account).
-       - **`Switch account / Log out first`** -> proceed to **Layer 3** below.
-       - **`Public view (no login needed)`** -> call `record_web_auth(project_id, status="not_needed", checked_url=base_url)`.
+#### Layer 2: User Login or Active-Account Confirmation + Quick Check
+- **Case A — User is NOT logged in (`login_required`)**:
+  1. Call `record_web_auth(project_id, status="login_required", checked_url=base_url, auth_wall_kind=<"idp_blocked" | "login_url" | "dom_login_form" | "http_auth">, login_url=<redirected login URL if any>, screenshot_path=..., notes="Waiting for user login in Browser pane")`.
+  2. Leave the Browser pane open on the login screen, ask the user in plain text to log in directly inside the **Browser pane** and reply once logged in, and **STOP calling tools and wait**.
+  3. **Quick Post-Login Check**: When the user replies that they logged in, resume the built-in browser (`send_message(Recipient=browser_conv_id, ...)` in Antigravity), verify the page is past the login wall, extract `detected_account` / `detected_org_or_project` + a fresh 16:9 screenshot, call `record_web_auth(project_id, status="authenticated", checked_url=base_url, detected_account=..., detected_org_or_project=..., ...)`, and **move right on to the demo** (Step 5 -> Step 8)!
+- **Case B — An account IS ALREADY logged in (`confirm_account`)**:
+  1. Call `record_web_auth(project_id, status="confirm_account", checked_url=base_url, detected_account=..., detected_org_or_project=..., ...)` (note: even if `status="authenticated"` is passed on the first probe, `record_web_auth` automatically holds `status="confirm_account"` so a pre-existing browser session is never assumed without asking the user!).
+  2. Ask the user (`ask_question` or concise prompt) whether the currently logged-in account (`<detected_account>`) is the right one for this Web UI demo:
+     - **`Yes — use <detected_account>`** -> call `confirm_web_auth(project_id)`, run a quick check of the landing UI if needed, and **move right on to the demo**!
+     - **`Switch account / Log out first`** -> proceed to **Layer 3** below.
+     - **`Public view (no login needed)`** -> call `record_web_auth(project_id, status="not_needed", checked_url=base_url)`.
 
 #### Layer 3: Tiered Logout / Account-Switching Flow
 When the user chooses to switch accounts (either from `ask_question` or from Studio):

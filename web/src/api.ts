@@ -263,6 +263,8 @@ export interface WebAuth {
   auth_wall_kind?: string;
   login_url?: string;
   preview_shot?: string;
+  user_confirmed?: boolean;
+  verified_at?: number;
   notes: string;
   updated_at: number;
 }
@@ -681,6 +683,15 @@ export const api = {
 
   projects: (status: ProjectFilterStatus = "all") =>
     req<ProjectSummary[]>("GET", status === "all" ? "/api/projects" : `/api/projects?status=${status}`),
+  createProject: (b: {
+    name: string;
+    scenario?: Scenario;
+    base_url?: string;
+    goal?: string;
+    brief?: string;
+    instructions?: string;
+    target_account?: string;
+  }) => req<Project>("POST", "/api/projects", b),
   bulkProjects: (project_ids: string[], action: ProjectBulkAction) =>
     req<{ action: ProjectBulkAction; affected: string[]; count: number }>("POST", "/api/projects/bulk", {
       project_ids,

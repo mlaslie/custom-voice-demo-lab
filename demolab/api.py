@@ -30,7 +30,7 @@ CORS_HEADERS = {
     "Access-Control-Allow-Private-Network": "true",
 }
 
-app = FastAPI(title="Voice Demo Lab", version="0.9.3")
+app = FastAPI(title="Voice Demo Lab", version="0.9.4")
 
 
 @app.middleware("http")
@@ -871,6 +871,7 @@ class WebAuthIn(BaseModel):
     screenshot_b64: str = ""
     clear_step_frames: bool = False
     confirm_override: bool = False
+    require_account_confirmation: bool = False
     notes: str = ""
 
 
@@ -900,6 +901,7 @@ def set_web_auth(pid: str, b: WebAuthIn):
         screenshot_b64=b.screenshot_b64,
         clear_step_frames=b.clear_step_frames,
         confirm_override=b.confirm_override,
+        require_account_confirmation=b.require_account_confirmation,
         notes=b.notes,
     )
 

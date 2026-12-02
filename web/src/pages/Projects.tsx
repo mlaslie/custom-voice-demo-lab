@@ -8,8 +8,10 @@ import {
   ExternalLink,
   Film,
   FolderOpen,
+  Globe,
   Layers,
   Play,
+  Plus,
   Presentation,
   RefreshCw,
   Search,
@@ -20,14 +22,15 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   api,
   hostAgentName,
   inAntigravitySidecar,
   isAntigravitySidecarOnly,
-  sendToAntigravity,
+  isMcpAppHost,
+  sendToHostAgent,
   videoUrl,
   type GDriveStatus,
   type ProjectFilterStatus,
@@ -38,7 +41,7 @@ import {
 } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import DriveFolderModal, { type DriveDestination } from "../components/DriveFolderModal";
-import { Alert, Badge, Button, Empty } from "../components/ui";
+import { Alert, Badge, Button, Empty, Field } from "../components/ui";
 
 const SCENARIO_BADGE: Record<Scenario, { label: string; tone: "blue" | "amber" | "violet" }> = {
   slides: { label: "Slides", tone: "blue" },
@@ -127,6 +130,7 @@ function renderWebAuthBadge(p: ProjectSummary) {
 }
 
 export default function Projects({ settings }: { settings: Settings | null }) {
+  const nav = useNavigate();
   const [list, setList] = useState<ProjectSummary[] | null>(null);
   const [gdrive, setGdrive] = useState<GDriveStatus | null>(null);
   const [statusFilter, setStatusFilter] = useState<ProjectFilterStatus>("active");
@@ -135,6 +139,12 @@ export default function Projects({ settings }: { settings: Settings | null }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [webDemoOpen, setWebDemoOpen] = useState(false);
+  const [webDemoName, setWebDemoName] = useState("");
+  const [webDemoUrl, setWebDemoUrl] = useState("");
+  const [webDemoGoal, setWebDemoGoal] = useState("");
+  const [webDemoAccount, setWebDemoAccount] = useState("");
+  const [webDemoBusy, setWebDemoBusy] = useState(false);
   const [playingKey, setPlayingKey] = useState("");
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");
@@ -146,6 +156,15 @@ export default function Projects({ settings }: { settings: Settings | null }) {
   const selectAllRef = useRef<HTMLInputElement | null>(null);
   const lastClickedIdRef = useRef<string | null>(null);
   const shiftKeyRef = useRef(false);
+  const webDemoDlgRef = useRef<HTMLDialogElement | null>(null);
+  const webDemoTitleId = useId();
+
+  useEffect(() => {
+    const dlg = webDemoDlgRef.current;
+    if (!dlg) return;
+    if (webDemoOpen && !dlg.open) dlg.showModal();
+    if (!webDemoOpen && dlg.open) dlg.close();
+  }, [webDemoOpen]);
 
   const load = useCallback(() => {
     api
@@ -193,8 +212,67 @@ export default function Projects({ settings }: { settings: Settings | null }) {
   };
 
   const askAgy = async (prompt: string) => {
-    await sendToAntigravity(prompt);
-    showToast("Sent prompt to Antigravity chat.");
+    await sendToHostAgent(prompt);
+    showToast(`Sent prompt to ${hostAgentName()} chat.`);
+  };
+
+  const handleCreateWebDemo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawUrl = webDemoUrl.trim();
+    if (!rawUrl) {
+      setErr("Enter the target Web UI URL for the demonstration.");
+      return;
+    }
+    const normalizedUrl = /^https?:\/\//i.test(rawUrl)
+      ? rawUrl
+      : /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(rawUrl)
+        ? `http://${rawUrl}`
+        : `https://${rawUrl}`;
+    const derivedTitle =
+      webDemoName.trim() ||
+      (() => {
+        try {
+          return `${new URL(normalizedUrl).hostname} Walkthrough`;
+        } catch {
+          return "Web UI Walkthrough";
+        }
+      })();
+    const goalText = webDemoGoal.trim() || `Walk through key workflows on ${normalizedUrl}.`;
+    const acctText = webDemoAccount.trim();
+
+    setWebDemoBusy(true);
+    setErr("");
+    try {
+      const created = await api.createProject({
+        name: derivedTitle,
+        scenario: "website",
+        base_url: normalizedUrl,
+        goal: goalText,
+        brief: goalText,
+        ...(acctText ? { target_account: acctText } : {}),
+      });
+      const browserDesc = isMcpAppHost()
+        ? "Claude Desktop's built-in browser"
+        : "Antigravity's built-in `browser` subagent";
+      const prompt =
+        `Run a Web UI demonstration for project "${created.name}" (${created.id}) at ${normalizedUrl}. ` +
+        `Goal: ${goalText}${acctText ? ` Expected account/org: "${acctText}".` : ""}\n\n` +
+        `Prior to starting the demo, launch ${browserDesc} to ${normalizedUrl}: ` +
+        `if not logged in, leave the Browser pane on the login screen so I can log in, then do a quick check once I'm logged in; ` +
+        `if already logged in, ask me to confirm whether the currently logged-in account is correct (record_web_auth -> confirm_web_auth), ` +
+        `do a quick check, and then move on to researching, authoring, capturing step frames, and rendering the demo.`;
+      await sendToHostAgent(prompt).catch(() => false);
+      setWebDemoOpen(false);
+      setWebDemoName("");
+      setWebDemoUrl("");
+      setWebDemoGoal("");
+      setWebDemoAccount("");
+      nav(`/projects/${created.id}?tab=rehearse`);
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setWebDemoBusy(false);
+    }
   };
 
   const counts = useMemo(() => {
@@ -355,44 +433,44 @@ export default function Projects({ settings }: { settings: Settings | null }) {
         : status === "disabled"
           ? `The Google Drive (gdrive) plugin is disabled in Antigravity. Please share its link so I can enable it, then sync folders via sync_gdrive_state.`
           : `Please verify my Google Drive (gdrive) sign-in in Antigravity and sync Drive folders via \`gdrive readonly search --type folder --max 400 --json\` + \`sync_gdrive_state\`.`;
-    const sent = await sendToAntigravity(prompt);
-    if (!sent) {
-      setErr("Open Voice Demo Studio inside Google Antigravity to upload directly to Google Drive.");
-      return;
-    }
-    showToast("Check Antigravity chat to connect Google Drive and load folders.");
-  };
+      const sent = await sendToHostAgent(prompt);
+      if (!sent) {
+        setErr("Open Voice Demo Studio inside Google Antigravity to upload directly to Google Drive.");
+        return;
+      }
+      showToast("Check Antigravity chat to connect Google Drive and load folders.");
+    };
 
-  const handleRefreshFolders = async () => {
-    setRefreshingFolders(true);
-    const sent = await sendToAntigravity(
-      `Refresh my Google Drive folder list for Voice Demo Studio: run \`gdrive readonly search --type folder --max 400 --json\` ` +
-        `and persist via \`sync_gdrive_state\`.`,
-    );
-    if (!sent) {
-      setRefreshingFolders(false);
-      setErr("Open Voice Demo Studio inside Google Antigravity to refresh Google Drive folders.");
-    }
-  };
+    const handleRefreshFolders = async () => {
+      setRefreshingFolders(true);
+      const sent = await sendToHostAgent(
+        `Refresh my Google Drive folder list for Voice Demo Studio: run \`gdrive readonly search --type folder --max 400 --json\` ` +
+          `and persist via \`sync_gdrive_state\`.`,
+      );
+      if (!sent) {
+        setRefreshingFolders(false);
+        setErr("Open Voice Demo Studio inside Google Antigravity to refresh Google Drive folders.");
+      }
+    };
 
-  const handleConfirmDriveUpload = async (dest: DriveDestination) => {
-    if (!driveTarget) return;
-    setDriveBusy(true);
-    setErr("");
-    try {
-      saveDriveFolderId(dest.folderId);
-      const { project, render } = driveTarget;
-      const targetDesc =
-        dest.folderId === "root" && !dest.newSubfolder
-          ? `into My Drive root (folder_id="root")`
-          : dest.newSubfolder
-            ? `by creating subfolder "${dest.newSubfolder}" inside folder_id="${dest.folderId}" ("${dest.folderPath}")`
-            : `into Google Drive folder "${dest.folderPath}" (folder_id="${dest.folderId}")`;
-      const prompt =
-        `Upload rendered MP4 #${render.index} ("${render.file}") for Voice Demo Lab project "${project.name}" (${project.id}) ` +
-        `${targetDesc} using the official Google Drive (gdrive) plugin, then record the URL and folder via ` +
-        `record_render_drive_upload (project_id="${project.id}", render_index=${render.index}).`;
-      const sent = await sendToAntigravity(prompt);
+    const handleConfirmDriveUpload = async (dest: DriveDestination) => {
+      if (!driveTarget) return;
+      setDriveBusy(true);
+      setErr("");
+      try {
+        saveDriveFolderId(dest.folderId);
+        const { project, render } = driveTarget;
+        const targetDesc =
+          dest.folderId === "root" && !dest.newSubfolder
+            ? `into My Drive root (folder_id="root")`
+            : dest.newSubfolder
+              ? `by creating subfolder "${dest.newSubfolder}" inside folder_id="${dest.folderId}" ("${dest.folderPath}")`
+              : `into Google Drive folder "${dest.folderPath}" (folder_id="${dest.folderId}")`;
+        const prompt =
+          `Upload rendered MP4 #${render.index} ("${render.file}") for Voice Demo Lab project "${project.name}" (${project.id}) ` +
+          `${targetDesc} using the official Google Drive (gdrive) plugin, then record the URL and folder via ` +
+          `record_render_drive_upload (project_id="${project.id}", render_index=${render.index}).`;
+        const sent = await sendToHostAgent(prompt);
       if (!sent) {
         throw new Error("Open Voice Demo Studio inside Google Antigravity to push to Google Drive.");
       }
@@ -414,48 +492,60 @@ export default function Projects({ settings }: { settings: Settings | null }) {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Projects &amp; Generated Videos</h1>
           <p className="mt-0.5 text-xs text-zinc-500">
-            Browse completed 1080p and 4K videos, play previews, inspect scripts, save locally, or push to Google Drive.
+            Browse completed 1080p and 4K videos, launch live Web UI or slide demos, inspect scripts, or push to Google Drive.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
-            role="group"
-            aria-label="Filter by project status"
-          >
-            {STATUS_OPTIONS.map((opt) => {
-              const active = statusFilter === opt.value;
-              const count = counts[opt.value];
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleStatusChange(opt.value)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-brand-600 text-white shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                  {list !== null && (
-                    <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
-                        active
-                          ? "bg-white/20 text-white"
-                          : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="primary"
+          icon={<Globe className="size-3.5" aria-hidden="true" />}
+          onClick={() => setWebDemoOpen(true)}
+        >
+          New Web UI Demo
+        </Button>
+      </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+          role="group"
+          aria-label="Filter by project status"
+        >
+          {STATUS_OPTIONS.map((opt) => {
+            const active = statusFilter === opt.value;
+            const count = counts[opt.value];
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => handleStatusChange(opt.value)}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  active
+                    ? "bg-brand-600 text-white shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+              >
+                <span>{opt.label}</span>
+                {list !== null && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                      active
+                        ? "bg-white/20 text-white"
+                        : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
             <input
@@ -590,19 +680,29 @@ export default function Projects({ settings }: { settings: Settings | null }) {
 
       {list && list.length === 0 && (
         <Empty icon={<Presentation className="size-6" />} title="No generated demos yet">
-          <p>Ask {hostAgentName()} in chat to create a grounded narrated demo from slides or a live website.</p>
-          {inAntigravitySidecar() && (
-            <div className="mt-4 flex justify-center">
+          <p>Ask {hostAgentName()} in chat or start a narrated demo from a live Web UI or slide deck.</p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Globe className="size-3.5" aria-hidden="true" />}
+              onClick={() => setWebDemoOpen(true)}
+            >
+              New Web UI Demo
+            </Button>
+            {inAntigravitySidecar() && (
               <Button
-                variant="primary"
+                type="button"
+                variant="secondary"
                 size="sm"
-                icon={<Sparkles className="size-3.5" />}
+                icon={<Sparkles className="size-3.5" aria-hidden="true" />}
                 onClick={() => askAgy("Create a narrated demo video from the slides in this session using Voice Demo Lab.")}
               >
                 Start Slide Demo in {hostAgentName()}
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </Empty>
       )}
 
@@ -901,6 +1001,105 @@ export default function Projects({ settings }: { settings: Settings | null }) {
           onConfirm={handleConfirmDriveUpload}
         />
       )}
+
+      <dialog
+        ref={webDemoDlgRef}
+        aria-labelledby={webDemoTitleId}
+        {...({ closedby: "any" } as Record<string, string>)}
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!webDemoBusy) setWebDemoOpen(false);
+        }}
+        onClick={(e) => {
+          if (!webDemoBusy && e.target === webDemoDlgRef.current) setWebDemoOpen(false);
+        }}
+        className="w-[calc(100%-2rem)] max-w-lg rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+      >
+        <form onSubmit={handleCreateWebDemo} className="space-y-4 p-5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 id={webDemoTitleId} className="text-base font-semibold tracking-tight">
+                Start Web UI Demonstration
+              </h2>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Launches the built-in browser first so you can log in or confirm the active account before the demo begins.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={webDemoBusy}
+              aria-label="Close Web UI demo dialog"
+              onClick={() => setWebDemoOpen(false)}
+              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <Field label="Target Web UI URL *">
+            <input
+              type="text"
+              inputMode="url"
+              required
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              className="input font-mono text-xs"
+              placeholder="https://console.cloud.google.com or http://localhost:3000"
+              value={webDemoUrl}
+              onChange={(e) => setWebDemoUrl(e.target.value)}
+            />
+          </Field>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Demo title (optional)">
+              <input
+                type="text"
+                className="input text-xs"
+                placeholder="e.g. Cloud Run Deployment Demo"
+                value={webDemoName}
+                onChange={(e) => setWebDemoName(e.target.value)}
+              />
+            </Field>
+            <Field label="Expected account / org (optional)" hint="Flags mismatches during pre-demo check.">
+              <input
+                type="text"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                className="input text-xs"
+                placeholder="e.g. alice@company.com"
+                value={webDemoAccount}
+                onChange={(e) => setWebDemoAccount(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <Field label="What should the Web UI demo walk through?">
+            <textarea
+              className="input min-h-20 text-xs"
+              placeholder="Describe the workflow, screens, or features to demonstrate…"
+              value={webDemoGoal}
+              onChange={(e) => setWebDemoGoal(e.target.value)}
+            />
+          </Field>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" size="sm" variant="secondary" disabled={webDemoBusy} onClick={() => setWebDemoOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              busy={webDemoBusy}
+              icon={<Plus className="size-3.5" aria-hidden="true" />}
+            >
+              Launch Browser &amp; Start Demo
+            </Button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }

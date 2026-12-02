@@ -1,6 +1,6 @@
 {
   "name": "custom-voice-demo-lab",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Self-contained embedded plugin for Claude Desktop App and Google Antigravity to automate research-grounded 1080p and 4K demo videos from slides or live websites in your custom or standard Gemini 3.8 Flash TTS voice via Google AI Studio or Google Cloud Agent Platform.",
   "author": { "name": "Matthew Laslie" },
   "repository": "https://github.com/mlaslie/custom-voice-demo-lab",

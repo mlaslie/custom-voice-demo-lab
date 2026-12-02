@@ -285,6 +285,7 @@ def record_web_auth(
     screenshot_b64: str = "",
     clear_step_frames: bool = False,
     confirm_override: bool = False,
+    require_account_confirmation: bool = False,
     notes: str = "",
 ) -> Project:
     """Record the result of probing/verifying user login and active identity in the built-in browser."""
@@ -295,9 +296,11 @@ def record_web_auth(
     shot_b64 = (screenshot_b64 or "").strip()
 
     def apply(p: Project):
+        prev_status = p.web_auth.status
+        prev_confirmed = p.web_auth.user_confirmed
         effective_target = p.web_auth.target_account if target_account is None else target_account.strip()
         target_only_update = (
-            status == p.web_auth.status
+            status == prev_status
             and target_account is not None
             and not clear_step_frames
             and not confirm_override
@@ -339,6 +342,25 @@ def record_web_auth(
                 f"({effective_target}); confirm or switch account."
             )
             final_notes = f"{final_notes} — {mismatch_note}" if final_notes else mismatch_note
+        elif (
+            final_status == "authenticated"
+            and require_account_confirmation
+            and not confirm_override
+            and not prev_confirmed
+            and prev_status not in ("login_required", "switching_account")
+        ):
+            # When the browser launches and finds an already-logged-in session, always ask the user
+            # to confirm whether that pre-existing account is the right one before starting the demo.
+            final_status = "confirm_account"
+            who_label = eff_hint or eff_det_acct or "active session"
+            gate_note = f"Active session detected ({who_label}) — confirm with the user before starting the demo."
+            if gate_note not in final_notes:
+                final_notes = f"{final_notes} — {gate_note}" if final_notes else gate_note
+
+        now = time.time()
+        is_verified_ok = final_status in ("authenticated", "not_needed")
+        eff_confirmed = True if is_verified_ok else False
+        eff_verified_at = (p.web_auth.verified_at or now) if (target_only_update and is_verified_ok) else (now if is_verified_ok else 0)
 
         auth = WebAuth(
             status=final_status,  # type: ignore[arg-type]
@@ -350,8 +372,10 @@ def record_web_auth(
             auth_wall_kind=eff_wall,
             login_url=eff_login_url,
             preview_shot=p.web_auth.preview_shot,
+            user_confirmed=eff_confirmed,
+            verified_at=eff_verified_at,
             notes=final_notes,
-            updated_at=time.time(),
+            updated_at=now,
         )
 
         if shot_b64:
@@ -389,12 +413,15 @@ def confirm_web_auth(pid: str, target_account: str = "") -> Project:
     cleaned_target = target_account.strip()
 
     def apply(p: Project):
+        now = time.time()
         p.web_auth.status = "authenticated"
         if cleaned_target:
             p.web_auth.target_account = cleaned_target
         p.web_auth.auth_wall_kind = ""
         p.web_auth.login_url = ""
-        p.web_auth.updated_at = time.time()
+        p.web_auth.user_confirmed = True
+        p.web_auth.verified_at = now
+        p.web_auth.updated_at = now
         p.has_login = True
 
     return store.mutate(pid, apply)
@@ -416,7 +443,7 @@ def switch_web_auth(
         note_text = cleaned_notes or (
             f"Switching from previous account: {prev_summary}"
             if prev_summary
-            else "Switching account in Antigravity Browser."
+            else "Switching account in built-in Browser."
         )
         p.web_auth.status = "switching_account"
         p.web_auth.checked_url = p.web_auth.checked_url or p.base_url
@@ -425,6 +452,8 @@ def switch_web_auth(
         p.web_auth.account_hint = ""
         p.web_auth.auth_wall_kind = ""
         p.web_auth.login_url = ""
+        p.web_auth.user_confirmed = False
+        p.web_auth.verified_at = 0
         if cleaned_target:
             p.web_auth.target_account = cleaned_target
         p.web_auth.notes = note_text
@@ -569,7 +598,8 @@ def check_readiness(p: Project) -> dict:
         voice_ready = False
 
     steps = [s for s in p.segments if s.type == "step"]
-    web_auth_ok = True if not steps else (
+    needs_web_auth = bool(steps) or p.scenario in ("website", "hybrid") or bool(p.base_url.strip())
+    web_auth_ok = True if not needs_web_auth else (
         p.web_auth.status in ("authenticated", "not_needed")
         or (p.web_auth.status == "unchecked" and p.has_login)
     )
@@ -587,6 +617,8 @@ def check_readiness(p: Project) -> dict:
         blockers.append(
             "Voice setup needed: open Voice Demo Studio (/setup) to configure AI Studio or Google Cloud Agent Platform and pick a voice."
         )
+    if needs_web_auth and not web_auth_ok:
+        blockers.append(_web_auth_blocker(p))
     if not p.segments:
         blockers.append("No script segments exist yet (`write_script`).")
     elif not p.script_approved:
@@ -595,11 +627,9 @@ def check_readiness(p: Project) -> dict:
     if steps:
         if not p.base_url:
             blockers.append("Script includes live website steps (`step`), but project `base_url` is empty.")
-        if not web_auth_ok:
-            blockers.append(_web_auth_blocker(p))
         if missing_frames:
             labels = ", ".join(f"{m['title']} ({m['segment_id']})" for m in missing_frames)
-            blockers.append(f"Missing captured AGY browser frames (`record_step_frames`) for: {labels}.")
+            blockers.append(f"Missing captured browser frames (`record_step_frames`) for: {labels}.")
 
     if not has_research:
         warnings.append(

@@ -457,3 +457,129 @@ def test_web_auth_plan_projects_summary_readiness_blockers_and_delete_login(isol
     del_clear = isolated_client.delete(f"/api/projects/{pid}/login?clear_target=true")
     del_clear.raise_for_status()
     assert del_clear.json()["web_auth"]["target_account"] == ""
+
+
+def test_mcp_pre_demo_browser_gate_confirm_active_account_and_post_login_quick_check(
+    isolated_client: TestClient,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify both pre-demo Web UI flows via MCP tools:
+    (A) Already logged in on launch -> auto-holds `confirm_account` -> user confirms -> demo proceeds.
+    (B) Logged out on launch -> `login_required` -> user logs in -> quick check `authenticated` -> demo proceeds.
+    """
+    from demolab import mcp_server
+
+    _configure_voice(isolated_client)
+    monkeypatch.setattr(
+        mcp_server.client,
+        "call",
+        lambda method, path, **kw: isolated_client.request(method, path, **kw).json(),
+    )
+
+    sample_segs = [
+        {
+            "type": "card",
+            "title": "Cloud Console Demo",
+            "narration": "Welcome to our live web user interface walkthrough.",
+        },
+        {
+            "type": "step",
+            "title": "Inspect Cloud Run Services",
+            "narration": "We open the Cloud Run services dashboard.",
+            "actions": [{"op": "goto", "value": "https://console.cloud.google.com/run"}],
+            "after_narration": "The deployed service is healthy and serving traffic.",
+        },
+        {
+            "type": "card",
+            "title": "Summary",
+            "bullets": ["Verified account", "Live walkthrough"],
+            "narration": "Thanks for watching.",
+        },
+    ]
+
+    # --- Flow A: Browser launches and finds an ALREADY logged-in account (no target_account set) ---
+    started_a = mcp_server.start_demo(
+        title="Cloud Run Web UI Demo",
+        goal="Demonstrate Cloud Run service inspection.",
+        brief="Live web UI demo",
+        base_url="https://console.cloud.google.com/run",
+    )
+    pid_a = started_a["id"]
+    assert started_a["web_auth_gate_required"] is True
+
+    # Attempting to write_script BEFORE launching browser / confirming login is hard-blocked
+    blocked_a = mcp_server.write_script(pid_a, sample_segs)
+    assert blocked_a["saved"] is False
+    assert blocked_a["auth_gate_required"] is True
+    assert blocked_a["web_auth_status"] == "unchecked"
+
+    # Initial browser probe sees an active account -> even if status='authenticated' is passed, it holds confirm_account!
+    shot_a = _make_shot(tmp_path / "already_logged_in.png")
+    probed_a = mcp_server.record_web_auth(
+        pid_a,
+        status="authenticated",
+        detected_account="existing-user@company.com",
+        detected_org_or_project="prod-cloud",
+        screenshot_path=str(shot_a),
+    )
+    assert probed_a["web_auth"]["status"] == "confirm_account"
+    assert probed_a["web_auth"]["user_confirmed"] is False
+    assert probed_a["action_required"] == "confirm_or_switch_account"
+
+    # Still blocked until user confirms whether existing-user@company.com is the right account
+    blocked_confirm = mcp_server.write_script(pid_a, sample_segs)
+    assert blocked_confirm["saved"] is False
+    assert blocked_confirm["web_auth_status"] == "confirm_account"
+
+    # User confirms the active account -> demo immediately proceeds!
+    confirmed_a = mcp_server.confirm_web_auth(pid_a)
+    assert confirmed_a["web_auth"]["status"] == "authenticated"
+    assert confirmed_a["web_auth"]["user_confirmed"] is True
+    assert confirmed_a["web_auth"]["verified_at"] > 0
+
+    saved_a = mcp_server.write_script(pid_a, sample_segs)
+    assert saved_a["saved"] is True
+    step_a = saved_a["segment_ids"][1]
+    frames_a = mcp_server.record_step_frames(
+        pid_a,
+        step_a,
+        frames=[{"path": str(shot_a), "phase": "result", "caption": "Cloud Run list"}],
+    )
+    assert frames_a["segments"][1]["frames"] == 1
+
+    # --- Flow B: Browser launches logged out -> user logs in -> quick check -> move on to demo ---
+    started_b = mcp_server.start_demo(
+        title="SaaS Dashboard Web UI Demo",
+        goal="Demonstrate workspace analytics.",
+        brief="Live SaaS walkthrough",
+        base_url="https://app.example.com/analytics",
+    )
+    pid_b = started_b["id"]
+
+    logged_out_b = mcp_server.record_web_auth(
+        pid_b,
+        status="login_required",
+        auth_wall_kind="dom_login_form",
+        login_url="https://app.example.com/login",
+    )
+    assert logged_out_b["web_auth"]["status"] == "login_required"
+    assert logged_out_b["action_required"] == "wait_for_user_login"
+    assert mcp_server.write_script(pid_b, sample_segs)["saved"] is False
+
+    # User logs in -> quick check runs with status='authenticated' -> immediately verified!
+    shot_b = _make_shot(tmp_path / "post_login_check.png")
+    quick_check_b = mcp_server.record_web_auth(
+        pid_b,
+        status="authenticated",
+        detected_account="demo@example.com",
+        detected_org_or_project="Acme Workspace",
+        screenshot_path=str(shot_b),
+    )
+    assert quick_check_b["web_auth"]["status"] == "authenticated"
+    assert quick_check_b["web_auth"]["user_confirmed"] is True
+    assert quick_check_b["web_auth"]["verified_at"] > 0
+    assert quick_check_b["action_required"] == "none"
+
+    saved_b = mcp_server.write_script(pid_b, sample_segs)
+    assert saved_b["saved"] is True

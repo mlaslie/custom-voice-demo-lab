@@ -66,7 +66,9 @@ export default function ProjectPage() {
     rehearse: !needsWeb || (authOk && steps.every((s) => (s.frames?.length ?? 0) > 0)),
     render: p.renders.length > 0,
   };
-  const tab = (TABS.some((t) => t.key === params.get("tab")) ? params.get("tab") : "script") as Tab;
+  const rawTab = params.get("tab");
+  const defaultTab: Tab = needsWeb && !authOk && p.segments.length === 0 ? "rehearse" : "script";
+  const tab = (TABS.some((t) => t.key === rawTab) ? rawTab : defaultTab) as Tab;
   const goto = (t: Tab) => setParams({ tab: t });
 
   const headerAccount = p.web_auth?.detected_account || p.web_auth?.account_hint || "";
@@ -285,6 +287,29 @@ export default function ProjectPage() {
           );
         })}
       </nav>
+
+      {needsWeb && !authOk && tab !== "rehearse" && (
+        <div className="mb-4">
+          <Alert tone="amber">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {authStatus === "confirm_account"
+                  ? `Confirm whether "${headerAccount || "detected session"}" is the right browser account before running this Web UI demo.`
+                  : authStatus === "login_required" || authStatus === "switching_account"
+                    ? "Finish logging into the Web UI in the Browser pane, then run a quick check before continuing."
+                    : "Launch the built-in browser and verify your Web UI login/account prior to running this demo."}
+              </span>
+              <button
+                type="button"
+                onClick={() => goto("rehearse")}
+                className="shrink-0 rounded-lg bg-amber-900/10 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-900/20 dark:bg-amber-300/15 dark:text-amber-200 dark:hover:bg-amber-300/25"
+              >
+                Open Browser Check →
+              </button>
+            </div>
+          </Alert>
+        </div>
+      )}
 
       {tab === "script" && <ScriptTab project={p} speed={speed} setProject={setP} refresh={refresh} goto={goto} />}
       {tab === "rehearse" && <RehearseTab project={p} speed={speed} setProject={setP} refresh={refresh} goto={goto} />}

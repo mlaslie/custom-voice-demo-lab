@@ -342,11 +342,12 @@ function BrowserSessionCard({
       const acct = webAuthAccountLabel(updated.web_auth) || trimmed;
       if (inHost) {
         const prompt =
-          `Confirmed active browser account${acct ? ` (${acct})` : ""} in Voice Demo Studio for project ` +
-          `"${p.name}" (${p.id}). You may proceed with step capture when ready.`;
+          `Confirmed that active browser account${acct ? ` (${acct})` : ""} is correct for Web UI demo project ` +
+          `"${p.name}" (${p.id}). Please do a quick check on ${p.base_url || "the target page"} if needed and move ` +
+          `right on to researching, authoring, capturing step frames, and rendering the demo.`;
         await sendToHostAgent(prompt).catch(() => false);
       }
-      onSent(acct ? `Confirmed account: ${acct}.` : "Account confirmed and ready.");
+      onSent(acct ? `Confirmed account (${acct}) — moving on to demo.` : "Account confirmed and ready.");
     });
 
   const executeSwitchAccount = (clearStepFrames: boolean) =>
@@ -630,7 +631,7 @@ function BrowserSessionCard({
                 icon={<ShieldCheck className="size-3.5" aria-hidden="true" />}
                 onClick={handleConfirmAccount}
               >
-                Confirm &amp; Use Account
+                Confirm &amp; Continue Demo
               </Button>
             )}
 
@@ -643,15 +644,15 @@ function BrowserSessionCard({
                 icon={<CheckCircle2 className="size-3.5" aria-hidden="true" />}
                 onClick={() =>
                   void sendHostPrompt(
-                    `I signed in inside the built-in Browser pane for demo project "${p.name}" (${p.id}) at ` +
-                      `${p.base_url || "the target website"}.${targetClause} Please re-run the 3-layer login and ` +
-                      `active-identity probe in ${browserRunnerDesc}, capture a 16:9 preflight screenshot ` +
-                      `(screenshot_path or screenshot_b64), and call record_web_auth.`,
-                    `Verification request sent to ${agentName} chat.`,
+                    `I logged in inside the built-in Browser pane for Web UI demo project "${p.name}" (${p.id}) at ` +
+                      `${p.base_url || "the target website"}.${targetClause} Please run a quick verification check in ` +
+                      `${browserRunnerDesc} (confirm login succeeded + capture detected_account and a 16:9 screenshot ` +
+                      `via record_web_auth(status="authenticated", ...)) and then move right on to the demo.`,
+                    `Quick check & demo continuation sent to ${agentName} chat.`,
                   )
                 }
               >
-                I&apos;m Signed In — Verify Session
+                I&apos;m Logged In — Quick Check &amp; Continue
               </Button>
             )}
 
@@ -684,17 +685,17 @@ function BrowserSessionCard({
               icon={<Globe className="size-3.5" aria-hidden="true" />}
               onClick={() =>
                 void sendHostPrompt(
-                  `Run the 3-layer login and active-identity preflight probe on ${p.base_url || "the target website"} ` +
-                    `using ${browserRunnerDesc} for demo project "${p.name}" (${p.id}).` +
-                    `${targetClause} Check host-level auth blocks (idp_blocked), URL redirects (login_url), and DOM ` +
-                    `login signals (dom_login_form). If signed in, extract detected_account and ` +
-                    `detected_org_or_project, capture a 16:9 preflight screenshot (screenshot_path or screenshot_b64), ` +
-                    `and call record_web_auth (use status="confirm_account" until confirmed, or "login_required" if logged out).`,
-                  `Browser session probe sent to ${agentName} chat.`,
+                  `Launch ${browserRunnerDesc} to ${p.base_url || "the target website"} prior to starting Web UI demo ` +
+                    `project "${p.name}" (${p.id}).${targetClause} Check if I am logged in: if logged out, leave the ` +
+                    `Browser pane on the login screen, call record_web_auth(status="login_required", ...), and wait for ` +
+                    `me to log in; if already logged in, extract detected_account and detected_org_or_project, capture a ` +
+                    `16:9 screenshot, call record_web_auth(status="confirm_account", ...), and ask me to confirm whether ` +
+                    `that account is correct before moving on to the demo.`,
+                  `Browser launch & login check sent to ${agentName} chat.`,
                 )
               }
             >
-              Probe / Re-check Session
+              {authStatus === "unchecked" ? "Launch Browser & Check Login" : "Re-check Session"}
             </Button>
 
             <Button

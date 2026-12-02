@@ -34,7 +34,7 @@ STUDIO_APP_URI = "ui://voice-demo-lab/studio.html"
 
 mcp = MCPServer(
     "voice-demo-lab",
-    version="0.9.3",
+    version="0.9.4",
     instructions=(
         "Voice Demo Lab is a self-contained embedded plugin for Google Antigravity and Claude Desktop App that "
         "automates grounded, narrated 1080p/4K demo/overview videos from slides (created in session or user-provided "
@@ -48,20 +48,20 @@ mcp = MCPServer(
         "credentials and choose/create a voice inside the embedded Studio panel. "
         "2) `start_demo(..., target_account=...)` — attach slide decks and/or `base_url` (plus optional "
         "`target_account` email/project/workspace hint). "
-        "3) For website/hybrid demos (`base_url`), run the 4-part Website Auth Probe, Account Gate & Switch "
-        "Flow BEFORE capturing step frames using the host's built-in browser (Antigravity `browser` subagent or "
-        "Claude Desktop built-in browser): "
-        "(a) Run the 3-layer preflight probe + active-identity extraction at `base_url` (check host-level auth "
-        "blocks, login/SSO URL redirects, and DOM/accessibility login forms; if signed in, extract visible "
-        "`detected_account`, `detected_org_or_project`, and a clean 16:9 preflight `screenshot_path` or "
-        "`screenshot_b64` — never inspect or extract passwords/tokens); "
-        "(b) Gate via `record_web_auth`: if logged out (`login_required`), leave the Browser pane on the login "
-        "page, ask the user in plain text to sign in in the Browser pane, and stop/wait; if signed in and "
-        "unconfirmed (or `target_account` mismatches), record `confirm_account` and ask the user to confirm "
-        "(`confirm_web_auth`), switch (`prepare_web_auth_switch`), or treat as public (`not_needed`); "
-        "(c) For account switches, `prepare_web_auth_switch` returns a `switch_plan` (`idp_account_chooser` for "
-        "Google/Entra/IdP SSO vs `origin_storage_wipe` for localhost/first-party apps) and clears stale step "
-        "frames when requested before pausing for user sign-in. "
+        "3) MANDATORY PRE-DEMO BROWSER LOGIN & ACCOUNT GATE for any Web UI or Hybrid demo (`base_url` / "
+        "`scenario='website'|'hybrid'`): PRIOR to writing the demo script or capturing demo frames, ALWAYS launch "
+        "the host's built-in browser (Antigravity `browser` subagent or Claude Desktop built-in browser) to `base_url`: "
+        "(a) If the user is NOT logged in (`login_required`), record `record_web_auth(status='login_required', ...)`, "
+        "leave the Browser pane on the login screen, ask the user to log in, and STOP/WAIT; once the user confirms "
+        "they logged in, run a quick verification check on `base_url` (confirming login succeeded + extracting "
+        "`detected_account`, `detected_org_or_project`, and a 16:9 screenshot) and call "
+        "`record_web_auth(status='authenticated', ...)` before moving on to the demo; "
+        "(b) If an account IS ALREADY logged in when the browser launches, record `record_web_auth` (which holds "
+        "`status='confirm_account'`) and ASK the user whether that logged-in account is the right one — if yes, call "
+        "`confirm_web_auth(project_id)`, run a quick check if needed, and move on to the demo; if no, call "
+        "`prepare_web_auth_switch(project_id)` so they can sign into the right account, then run the quick check once "
+        "they sign in. (`write_script` and `record_step_frames` are hard-gated until `web_auth.status` is "
+        "`'authenticated'` or `'not_needed'`). "
         "4) Research reality first (delegate to `demo-researcher` or use `search_web` / docs / slides / browser) "
         "and persist verified sources via `save_research(...)`. "
         "5) Read `script_guide()`, call `write_script(...)`, open/link Voice Demo Studio (`open_studio`), and wait "
@@ -613,13 +613,18 @@ def start_demo(
     out = _summary(p, decks=True)
     if problems:
         out["deck_problems"] = problems
-    if base_url.strip():
+    if base_url.strip() or inferred_scenario in ("website", "hybrid"):
+        out["web_auth_gate_required"] = True
         out["next"] = (
-            "1) Run the Identity & Session Probe at `base_url` in Antigravity's `browser` subagent, call "
-            "`record_web_auth`, and complete the Confirm/Switch gate (`confirm_web_auth` or "
-            "`prepare_web_auth_switch` if switching/logged out) BEFORE capturing step frames. "
-            "2) Research technical docs/blogs/slides (`demo-researcher`) and call `save_research`. "
-            f"3) Read `script_guide`, call `write_script`, and share {SIDECAR_PILL} with the user."
+            "MANDATORY STEP 1 (PRIOR TO DEMO): Launch the host's built-in browser to `base_url` right now. "
+            "• If NOT logged in: call `record_web_auth(status='login_required', ...)`, keep the Browser pane open on "
+            "the login page, ask the user to log in, and wait; once they log in, do a quick check on `base_url` and "
+            "call `record_web_auth(status='authenticated', ...)` to move on to the demo. "
+            "• If ALREADY logged in: call `record_web_auth(status='confirm_account', detected_account=..., ...)` and "
+            "ask the user to confirm if the currently logged-in account is correct (`confirm_web_auth` if yes, or "
+            "`prepare_web_auth_switch` if they need a different account). "
+            "STEP 2 (ONCE CONFIRMED): Research (`save_research`), author script (`script_guide` -> `write_script`), "
+            f"open Studio (`open_studio` / {SIDECAR_PILL}), capture live browser frames (`record_step_frames`), and `render`."
         )
     else:
         out["next"] = (
@@ -649,6 +654,52 @@ def save_research(
     return _summary(p)
 
 
+def _web_auth_gate_error(p: dict, has_step_segments: bool = False) -> dict | None:
+    """Return a structured pre-demo browser auth gate response when a web/hybrid demo has not confirmed login yet."""
+    needs_web = (
+        has_step_segments
+        or p.get("scenario") in ("website", "hybrid")
+        or bool((p.get("base_url") or "").strip())
+    )
+    if not needs_web:
+        return None
+    wa = p.get("web_auth") or {}
+    st = wa.get("status", "unchecked")
+    if st in ("authenticated", "not_needed") or (st == "unchecked" and p.get("has_login")):
+        return None
+
+    who = wa.get("detected_account") or wa.get("account_hint") or "detected account"
+    target_url = p.get("base_url") or wa.get("checked_url") or "the target URL"
+    if st == "confirm_account":
+        msg = (
+            f"Pre-demo account confirmation required: browser is currently logged into {who} on {target_url}. "
+            "Ask the user whether this is the right account for the demo — call `confirm_web_auth(project_id)` once "
+            "they confirm (or `prepare_web_auth_switch(project_id)` to switch accounts) before proceeding."
+        )
+    elif st in ("login_required", "switching_account"):
+        msg = (
+            f"Pre-demo login & quick check required (`{st}`): wait for the user to log in inside the built-in Browser "
+            f"pane at {target_url}, then run a quick browser check (verify login succeeded + capture detected_account "
+            "and screenshot) and call `record_web_auth(project_id, status='authenticated', ...)` before proceeding."
+        )
+    else:
+        msg = (
+            f"Pre-demo browser launch required (`{st}`): launch the built-in browser at {target_url} first. "
+            "If logged out, call `record_web_auth(status='login_required', ...)`, have the user log in, then do a "
+            "quick check and call `record_web_auth(status='authenticated', ...)`. If already logged in, call "
+            "`record_web_auth(status='confirm_account', detected_account=..., ...)` and ask the user to confirm via "
+            "`confirm_web_auth` before proceeding."
+        )
+    return {
+        "auth_gate_required": True,
+        "web_auth_status": st,
+        "detected_account": wa.get("detected_account", ""),
+        "target_account": wa.get("target_account", ""),
+        "error": msg,
+        "next": msg,
+    }
+
+
 @mcp.tool()
 def record_web_auth(
     project_id: str,
@@ -666,23 +717,12 @@ def record_web_auth(
     confirm_override: bool = False,
     notes: str = "",
 ) -> dict:
-    """Record the outcome of the 3-layer browser login & active-identity preflight probe for a website/hybrid demo.
-    - `status`: `"authenticated"` (confirmed signed in), `"confirm_account"` (signed-in session detected; waiting
-      for user confirm/switch gate), `"login_required"` (paused waiting for user to sign in inside the built-in
-      Browser pane), `"switching_account"` (switching accounts via `prepare_web_auth_switch`), `"not_needed"` (public
-      site requiring no login), or `"unchecked"`.
-    - `detected_account`: visible email/handle extracted from the UI (never pass passwords, cookies, or tokens).
-    - `detected_org_or_project`: visible GCP project, workspace, or org label extracted from the UI.
-    - `target_account`: optional expected account/project; pass `""` on routine calls to preserve any previously
-      set `target_account`. If `target_account` mismatches when `status="authenticated"`, the backend auto-downgrades
-      to `"confirm_account"` unless `confirm_override=True`.
-    - `auth_wall_kind`: `"" | "idp_blocked" | "login_url" | "dom_login_form" | "http_auth"`.
-    - `login_url`: redirected login or IdP URL when a login gate is encountered.
-    - `screenshot_path`: local 16:9 preflight screenshot file path for Studio preview.
-    - `screenshot_b64`: optional raw base64 or `data:image/...;base64,...` preflight screenshot (when the host's
-      built-in browser returns in-memory screenshot bytes instead of a file path).
-    - `clear_step_frames`: set `True` to wipe stale step frames from an earlier account.
-    - `confirm_override`: set `True` only after the user confirms overriding a `target_account` mismatch."""
+    """Record the outcome of launching/checking the built-in browser prior to a web UI or hybrid demo.
+    - When the browser launches and an account is ALREADY logged in, this automatically holds `status='confirm_account'`
+      until the user confirms via `confirm_web_auth` (unless `confirm_override=True`).
+    - When the prior state was `'login_required'` or `'switching_account'` (the user just logged in) and you run the
+      quick post-login check with `status='authenticated'`, it marks the session verified (`status='authenticated'`)
+      so you can move right on to the demo!"""
     payload: dict = {
         "status": status,
         "checked_url": checked_url,
@@ -696,6 +736,7 @@ def record_web_auth(
         "screenshot_b64": screenshot_b64,
         "clear_step_frames": clear_step_frames,
         "confirm_override": confirm_override,
+        "require_account_confirmation": True,
         "notes": notes,
     }
     p = client.call(
@@ -703,19 +744,48 @@ def record_web_auth(
         f"/api/projects/{project_id}/web-auth",
         json=payload,
     )
-    return _summary(p)
+    out = _summary(p)
+    wa = out.get("web_auth") or {}
+    eff_status = wa.get("status", "unchecked")
+    who = wa.get("detected_account") or wa.get("account_hint") or "the active session"
+    if eff_status == "confirm_account":
+        out["action_required"] = "confirm_or_switch_account"
+        out["next"] = (
+            f"Browser is currently logged in as `{who}`. Ask the user if `{who}` is the right account for this demo: "
+            "if YES, call `confirm_web_auth(project_id)` and move on to the demo; if NO, call "
+            "`prepare_web_auth_switch(project_id)` so they can log into the right account."
+        )
+    elif eff_status in ("login_required", "switching_account"):
+        out["action_required"] = "wait_for_user_login"
+        out["next"] = (
+            "Leave the built-in Browser pane open on the login screen, ask the user in plain text to log in and reply "
+            "when ready, and STOP/WAIT. Once they reply, run a quick check on `base_url` (verify login succeeded + "
+            "capture `detected_account` and screenshot) and call `record_web_auth(project_id, status='authenticated', ...)`."
+        )
+    elif eff_status in ("authenticated", "not_needed"):
+        out["action_required"] = "none"
+        out["next"] = (
+            "Quick browser check verified! Move right on to the demo: inspect live UI / save grounded research "
+            "(`save_research`), write the script (`write_script`), capture step frames (`record_step_frames`), and `render`."
+        )
+    return out
 
 
 @mcp.tool()
 def confirm_web_auth(project_id: str, target_account: str = "") -> dict:
-    """Confirm the detected active browser account/session for a website or hybrid demo (`status='authenticated'`).
-    Pass `target_account` only to set or update the expected account; leave empty to keep the existing one."""
+    """Confirm that the currently logged-in browser account is the right one (`status='authenticated'`), allowing the
+    web UI demo to proceed immediately."""
     p = client.call(
         "POST",
         f"/api/projects/{project_id}/web-auth/confirm",
         json={"target_account": target_account},
     )
-    return _summary(p)
+    out = _summary(p)
+    out["next"] = (
+        "Account confirmed! Perform a quick check of the target page if needed, then move on to the demo "
+        "(`save_research` -> `script_guide` -> `write_script` -> `record_step_frames` -> `render`)."
+    )
+    return out
 
 
 @mcp.tool()
@@ -752,7 +822,14 @@ def script_guide() -> str:
 @mcp.tool()
 def write_script(project_id: str, segments: list[dict]) -> dict:
     """Validate and save the complete narration script (in playing order; read `script_guide` first).
+    For web UI or hybrid demos, browser login & account confirmation MUST be completed prior to calling `write_script`.
     If validation `errors` occur, nothing is saved — fix them and retry. Saving resets `script_approved`."""
+    p_cur = client.call("GET", f"/api/projects/{project_id}")
+    has_steps = any(isinstance(s, dict) and s.get("type") == "step" for s in (segments or []))
+    gate = _web_auth_gate_error(p_cur, has_step_segments=has_steps)
+    if gate is not None:
+        return {"saved": False, **gate}
+
     try:
         r = client.call("PUT", f"/api/projects/{project_id}/segments", json=segments)
     except client.ApiError as e:
@@ -860,6 +937,11 @@ def record_step_frames(
       - `highlight`: optional `{"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.2, "label": "Enabled status"}` (0..1 normalized or 1920x1080 px)
       - `zoom_to`: optional `{"x": ..., "y": ..., "w": ..., "h": ...}` for smooth camera zoom-in
       - `ff_what` / `ff_elapsed`: optional fast-forward banner text & simulated wait seconds (e.g. `45`)."""
+    p_cur = client.call("GET", f"/api/projects/{project_id}")
+    gate = _web_auth_gate_error(p_cur, has_step_segments=True)
+    if gate is not None:
+        return {"recorded": False, **gate}
+
     p = client.call(
         "POST",
         f"/api/projects/{project_id}/segments/{segment_id}/frames",

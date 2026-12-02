@@ -73,7 +73,7 @@ WebAuthStatus = Literal[
 
 
 class WebAuth(BaseModel):
-    """Authentication & onboarding status inside Antigravity's built-in browser."""
+    """Authentication & onboarding status inside the host's built-in browser."""
     status: WebAuthStatus = "unchecked"
     checked_url: str = ""
     account_hint: str = ""     # non-secret display label (e.g. "user@example.com · demo-prod"), never credentials
@@ -83,6 +83,8 @@ class WebAuth(BaseModel):
     auth_wall_kind: str = ""   # "" | "idp_blocked" | "login_url" | "dom_login_form" | "http_auth"
     login_url: str = ""
     preview_shot: str = ""     # filename under projects/<pid>/checks/, served at GET /api/projects/{pid}/checks/{preview_shot}
+    user_confirmed: bool = False
+    verified_at: float = 0
     notes: str = ""
     updated_at: float = 0
 
