@@ -10,7 +10,7 @@ import ScriptTab from "./project/ScriptTab";
 
 const TABS = [
   { key: "script", label: "Script", icon: PenLine },
-  { key: "rehearse", label: "AGY Browser", icon: MousePointerClick },
+  { key: "rehearse", label: "Browser", icon: MousePointerClick },
   { key: "render", label: "Render", icon: Film },
 ] as const;
 type Tab = (typeof TABS)[number]["key"];

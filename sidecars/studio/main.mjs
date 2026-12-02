@@ -2,12 +2,12 @@
  * Google Antigravity Sidecar host for Voice Demo Studio.
  *
  * Bridges Antigravity's Sidecar SDK (`window.sidecar`, `/preload.js`, `/_sidecar/*`,
- * `X-Sidecar-Token` verification) with the local Python `demolab` service (`launch.sh ensure`),
- * serving static Studio assets directly from disk (0ms cold latency) and streaming binary/Range
- * responses for Gemini TTS WAV previews and rendered 1080p MP4s.
+ * fail-closed `ANTIGRAVITY_SIDECAR_UI_TOKEN` verification on all methods) with the local
+ * token-authenticated Python `demolab` IPC service (`launch.sh ensure` + `~/.demolab/ipc.token`).
  */
 
 import { execFile } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, get as httpGet, request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
@@ -22,6 +22,7 @@ const STATIC_INDEX = join(STATIC_DIR, 'index.html');
 const LAUNCH_SH = join(PLUGIN_ROOT, 'scripts', 'launch.sh');
 const DEMOLAB_HOME = process.env.DEMOLAB_HOME || join(homedir(), '.demolab');
 const PORT_FILE = join(DEMOLAB_HOME, 'port');
+const IPC_TOKEN_FILE = join(DEMOLAB_HOME, 'ipc.token');
 
 const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
@@ -50,6 +51,17 @@ const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 let cachedBackend = null; // { hostname, port }
 let inflightEnsure = null; // Promise<{ hostname, port }>
 let cachedLsGDrive = { at: 0, value: null }; // { installed: boolean, disabled: boolean } | null
+
+function readIpcToken() {
+  if (process.env.DEMOLAB_IPC_TOKEN) {
+    return process.env.DEMOLAB_IPC_TOKEN.trim();
+  }
+  try {
+    return readFileSync(IPC_TOKEN_FILE, 'utf-8').trim();
+  } catch {
+    return '';
+  }
+}
 
 function queryLsGDrivePlugin() {
   const now = Date.now();
@@ -107,8 +119,10 @@ function queryLsGDrivePlugin() {
 function probeHealth(port) {
   return new Promise((resolve) => {
     if (!port || port <= 0) return resolve(false);
+    const ipcToken = readIpcToken();
+    const headers = ipcToken ? { 'X-Demolab-Token': ipcToken } : {};
     const req = httpGet(
-      { hostname: '127.0.0.1', port, path: '/api/health', timeout: 800 },
+      { hostname: '127.0.0.1', port, path: '/api/health', timeout: 800, headers },
       (res) => {
         let raw = '';
         res.on('data', (c) => { raw += c; });
@@ -129,15 +143,15 @@ function probeHealth(port) {
 async function discoverRunningBackend() {
   const candidates = [];
   if (process.env.DEMOLAB_PORT) {
-    candidates.push(parseInt(process.env.DEMOLAB_PORT, 10));
+    const p = parseInt(process.env.DEMOLAB_PORT, 10);
+    if (p > 0) candidates.push(p);
   }
   try {
     const saved = parseInt(readFileSync(PORT_FILE, 'utf-8').trim(), 10);
-    if (saved && !candidates.includes(saved)) candidates.push(saved);
+    if (saved > 0 && !candidates.includes(saved)) candidates.push(saved);
   } catch {
     // port file may not exist yet
   }
-  if (!candidates.includes(8765)) candidates.push(8765);
 
   for (const port of candidates) {
     if (await probeHealth(port)) {
@@ -162,7 +176,7 @@ function spawnEnsureBackend() {
           const parsed = new URL(lastLine);
           resolve({
             hostname: parsed.hostname || '127.0.0.1',
-            port: parseInt(parsed.port || '8765', 10),
+            port: parseInt(parsed.port || '0', 10),
           });
         } catch (parseErr) {
           reject(new Error(`Invalid backend URL from launch.sh: ${parseErr.message}`));
@@ -194,11 +208,18 @@ async function ensureBackend(force = false) {
   return inflightEnsure;
 }
 
+function safeEqualStrings(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf-8');
+  const bufB = Buffer.from(String(b || ''), 'utf-8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
 function validToken(req, url) {
   if (url.pathname === '/preload.js') return true;
-  if (!UI_TOKEN) return true;
-  const provided = req.headers['x-sidecar-token'] || url.searchParams.get('token');
-  return provided === UI_TOKEN;
+  if (!UI_TOKEN) return false;
+  const provided = req.headers['x-sidecar-token'] || url.searchParams.get('token') || '';
+  return safeEqualStrings(provided, UI_TOKEN);
 }
 
 function readJsonBody(req) {
@@ -299,6 +320,10 @@ async function proxyToBackend(req, res, url, retried = false) {
   delete fwdHeaders.origin;
   delete fwdHeaders['x-sidecar-token'];
   delete fwdHeaders.connection;
+  const ipcToken = readIpcToken();
+  if (ipcToken) {
+    fwdHeaders['x-demolab-token'] = ipcToken;
+  }
 
   const upstream = httpRequest(
     {
@@ -338,12 +363,6 @@ async function proxyToBackend(req, res, url, retried = false) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://127.0.0.1:${WEB_PORT}`);
 
-  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !validToken(req, url)) {
-    res.writeHead(401, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'unauthorized' }));
-    return;
-  }
-
   if (req.method === 'GET' && url.pathname === '/preload.js') {
     const buf = Buffer.from(PRELOAD_JS, 'utf-8');
     res.writeHead(200, {
@@ -352,6 +371,13 @@ const server = createServer(async (req, res) => {
       'Cache-Control': 'no-cache',
     });
     res.end(buf);
+    return;
+  }
+
+  // Fail-closed: EVERY request (GET, HEAD, POST, PUT, PATCH, DELETE) requires ANTIGRAVITY_SIDECAR_UI_TOKEN.
+  if (!validToken(req, url)) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'unauthorized' }));
     return;
   }
 
@@ -406,7 +432,6 @@ const server = createServer(async (req, res) => {
 
 server.listen(WEB_PORT, '127.0.0.1', () => {
   console.log(`[voice-demo-studio] listening on 127.0.0.1:${server.address().port}`);
-  // Warm the Python backend non-blockingly in the background
   ensureBackend(false).catch((err) => {
     console.error('[voice-demo-studio] initial backend warm warning:', err.message);
   });

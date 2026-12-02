@@ -1,7 +1,7 @@
 import { AudioLines, FolderKanban, KeyRound, Mic, Settings as SettingsIcon } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { api, inAntigravitySidecar, type Settings } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { api, hostDisplayName, inAntigravitySidecar, onEmbeddedRouteChange, type Settings } from "./api";
 import Auth from "./pages/Auth";
 import ProjectPage from "./pages/Project";
 import Projects from "./pages/Projects";
@@ -20,10 +20,30 @@ const TOP_TABS: { key: TopTabKey; label: string; path: string; icon: typeof Fold
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const loc = useLocation();
+  const navigate = useNavigate();
+  const checkedInitialUiState = useRef(false);
 
   useEffect(() => {
     api.settings().then(setSettings).catch(() => {});
   }, [loc.pathname]);
+
+  useEffect(() => {
+    const unsub = onEmbeddedRouteChange((route) => {
+      if (route) navigate(route);
+    });
+    if (!checkedInitialUiState.current) {
+      checkedInitialUiState.current = true;
+      api
+        .uiState()
+        .then((st) => {
+          if (st.route && st.route !== "/" && loc.pathname === "/" && Date.now() / 1000 - st.updated_at < 120) {
+            navigate(st.route);
+          }
+        })
+        .catch(() => {});
+    }
+    return unsub;
+  }, [navigate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync dark mode with Antigravity host theme-change CSS variables or system preference
   useEffect(() => {
@@ -80,7 +100,7 @@ export default function App() {
                 <span className="text-sm font-semibold tracking-tight">Voice Demo Studio</span>
                 {isSidecar && (
                   <span className="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700 dark:bg-brand-700/25 dark:text-brand-100">
-                    AGY Sidecar
+                    {hostDisplayName()}
                   </span>
                 )}
               </div>

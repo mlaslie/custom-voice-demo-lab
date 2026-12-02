@@ -1,19 +1,22 @@
 ---
 name: voice-demo
 description: >-
-  Automate grounded, narrated 1080p and 4K demo and overview videos in Google Antigravity (and Claude Code) using the
-  user's custom or standard Gemini 3.8 Flash TTS voice via Google AI Studio or Google Cloud Agent Platform. Supports:
-  (1) slides created in Antigravity + session context + user instructions, (2) user-provided slides (Google Slides,
-  PDF, PPTX) + context + directions, and (3) live website walkthroughs (e.g. console.cloud.google.com) executed 100%
-  inside Antigravity's built-in browser with interactive login onboarding, plus hybrid slide + live-website videos.
+  Automate grounded, narrated 1080p and 4K demo and overview videos as a self-contained embedded plugin in Google
+  Antigravity and Claude Desktop App using the user's custom or standard Gemini 3.8 Flash TTS voice via Google AI
+  Studio or Google Cloud Agent Platform. Supports: (1) slides created in session + context + user instructions,
+  (2) user-provided slides (Google Slides, PDF, PPTX) + context + directions, and (3) live website walkthroughs
+  (e.g. console.cloud.google.com) executed 100% inside the host's built-in browser with interactive login onboarding,
+  plus hybrid slide + live-website videos.
 ---
 
-# Voice Demo Lab (Google Antigravity Plugin)
+# Voice Demo Lab (Google Antigravity & Claude Desktop Plugin)
 
-Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×2160`)** narrated demo and overview videos completely orchestrated by **Google Antigravity** (primary) and compatible with Claude Code, backed by either **Google AI Studio** or **Google Cloud Agent Platform** (`gemini-3.8-flash-tts`).
+Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×2160`)** narrated demo and overview videos completely inside **Google Antigravity** and **Claude Desktop App**, backed by either **Google AI Studio** or **Google Cloud Agent Platform** (`gemini-3.8-flash-tts`).
 
-- **Plugin-only**: No standalone user CLI, no external Playwright browser windows.
-- **Studio Sidecar Panel**: Always surface `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line in chat so the user can open the Studio in Antigravity's auxiliary side pane with one click.
+- **Self-contained embedded-only**: No standalone user CLI, no external Playwright browser windows, and no external system browser tabs for Studio (ephemeral loopback IPC protected by `0600` per-session cryptographic tokens).
+- **Embedded Studio Panel**:
+  - **Google Antigravity**: Call `open_studio(...)` and surface `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line in chat so the user can open Studio in Antigravity's auxiliary side pane with one click.
+  - **Claude Desktop App**: Calling `open_studio(...)` renders Voice Demo Studio directly inside Claude Desktop via SEP-1865 MCP Apps (`ui://voice-demo-lab/studio.html`).
 - **Gemini TTS speaks; you research & write**: Gemini TTS (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`) is used strictly for voice synthesis and custom voice design/replication. You ground the script in authoritative technical docs, recent blogs/announcements, videos, slides, and live UI state.
 
 ---
@@ -22,10 +25,10 @@ Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×
 
 | Scenario | Inputs | Visual Pipeline |
 |---|---|---|
-| **1. In-AGY Created Slides** (`scenario="slides"`) | Slides created in this AGY session (`gslides`, PDF, or PPTX) + AGY session context + user instructions | 2× supersampled Google Cloud title cards + 1080p/4K slides |
+| **1. Session-Created Slides** (`scenario="slides"`) | Slides created in this session (`gslides`, PDF, or PPTX) + session context + user instructions | 2× supersampled Google Cloud title cards + 1080p/4K slides |
 | **2. User-Provided Slides** (`scenario="slides"`) | User's Google Slides URL/ID, `.pdf`, or `.pptx` + user context & directions | 2× supersampled title cards + 1080p/4K slides + speaker notes |
-| **3. Live Website Walkthrough** (`scenario="website"`) | Website URL (e.g. `https://console.cloud.google.com` or `localhost`) + user context & instructions | Title cards + 1080p/4K live steps captured in Antigravity's built-in `browser` subagent |
-| **4. Hybrid** (`scenario="hybrid"`) | Slides + live website URL + instructions | Title cards + slides + live AGY Browser walkthrough steps in one timeline |
+| **3. Live Website Walkthrough** (`scenario="website"`) | Website URL (e.g. `https://console.cloud.google.com` or `localhost`) + user context & instructions | Title cards + 1080p/4K live steps captured in the host's built-in browser (Antigravity `browser` subagent or Claude Desktop built-in browser) |
+| **4. Hybrid** (`scenario="hybrid"`) | Slides + live website URL + instructions | Title cards + slides + live built-in browser walkthrough steps in one timeline |
 
 ---
 
@@ -38,8 +41,8 @@ Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×
      - Call `get_agent_platform_adc_status()` to check ADC availability and discovered Google Cloud project IDs.
      - If ADC is available and a project ID is known (or confirmed with the user), call `connect_agent_platform_adc(project_id=..., location="global")`. You can then pair a voice or call `design_voice(...)` to create a custom `gemini-3.8-flash-tts` voice persona!
    - **Otherwise (AI Studio API key, Service Account JSON, Express API key, or interactive voice recording)**:
-     - Call `open_studio(page="setup", open_browser=False)`.
-     - Output `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line and ask the user to connect **Google AI Studio** or **Google Cloud Agent Platform** on the **Auth** tab and choose, design, or record a voice in **Voice Lab**.
+     - Call `open_studio(page="setup")`.
+     - In Google Antigravity, also output `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)` on its own line in chat. Ask the user to connect **Google AI Studio** or **Google Cloud Agent Platform** on the **Auth** tab and choose, design, or record a voice in **Voice Lab**.
      - **STOP and wait** for the user to confirm setup is complete.
    - **Security invariant**: NEVER ask for, accept, repeat, or store a `GEMINI_API_KEY`, Agent Platform API key, Service Account JSON key, or `voicekey_` token in chat or tool calls—even if pasted by the user.
 3. If the user asks to design or remix a custom voice from a description ("design a warm keynote voice", "remix Puck to sound calmer"), call `design_voice(name=..., prompt=..., base_voice=...)`.
@@ -72,20 +75,20 @@ Call `start_demo`:
 
 ---
 
-### Step 4: In-AGY Browser Identity & Session Probe, Account Gate & Switch Flow (Mandatory for Website & Hybrid Demos)
+### Step 4: Built-In Browser Identity & Session Probe, Account Gate & Switch Flow (Mandatory for Website & Hybrid Demos)
 Whenever `base_url` is set (`scenario` is `"website"` or `"hybrid"`), complete this 4-layer workflow **BEFORE writing live UI assumptions or capturing step frames** (Layer 4 is Step Frame Capture in Step 7, blocked until `web_auth.status` is `"authenticated"` or `"not_needed"`):
 
 #### Layer 1: 3-Layer Logged-Out + Active-Identity Preflight Probe
-1. **Invoke Antigravity's built-in `browser` subagent** (`invoke_subagent(TypeName="browser", Model="flash", ...)`):
-   - Instruct it to navigate to `base_url` and check all three logged-out signals (**never** enter credentials, and **never** inspect or extract passwords, cookies, or auth tokens):
+1. **Use the host's built-in browser** (in Google Antigravity: `invoke_subagent(TypeName="browser", Model="flash", ...)`; in Claude Desktop App: Claude Desktop's built-in side-panel browser tools):
+   - Navigate to `base_url` and check all three logged-out signals (**never** enter credentials, and **never** inspect or extract passwords, cookies, or auth tokens):
      - **(a) Host-level auth block (`idp_blocked`)**: `NAVIGATION_NEEDS_PERMISSION` or `BROWSER_HOST_FACTS` blocked origins such as `accounts.google.com`, `login.microsoftonline.com`, Okta, Auth0, or GitHub login.
      - **(b) URL / HTTP status redirects (`login_url` / `http_auth`)**: redirects to `/login`, `/signin`, `/sso`, `/auth`, or `/oauth`, or `401`/`403` responses.
      - **(c) DOM / Accessibility HUD signals (`dom_login_form`)**: visible `<input type="password">`, `"Sign in"` / `"Continue with SSO"` CTAs, or missing authenticated app chrome.
    - **If signed in (Active-Identity Extraction)**:
      - Extract `detected_account` (visible email/handle from the top-bar account button or profile menu) and `detected_org_or_project` (visible GCP project, `project=` query param, org, or workspace label).
-     - Save a clean 16:9 preflight screenshot on the allowed `base_url` domain (`screenshot_path`) and inspect the live landing navigation & visible features so the script matches real UI.
+     - Capture a clean 16:9 preflight screenshot on `base_url` (`screenshot_path` or `screenshot_b64`) and inspect the live landing navigation & visible features so the script matches real UI.
    - **If public website requiring no login**:
-     - Save a clean 16:9 preflight screenshot (`screenshot_path`) and call `record_web_auth(project_id, status="not_needed", checked_url=base_url, screenshot_path=...)`.
+     - Capture a clean 16:9 preflight screenshot (`screenshot_path` or `screenshot_b64`) and call `record_web_auth(project_id, status="not_needed", checked_url=base_url, ...)`.
 
 #### Layer 2: Explicit Confirm-or-Switch Account Gate at Kickoff
 - **If logged out (`login_required`)**:
@@ -139,14 +142,13 @@ Every script must be rooted in verified technical reality—never guesswork:
 
 ---
 
-### Step 7: Capture Live Website Frames in Antigravity's Browser (`record_step_frames` — Layer 4)
+### Step 7: Capture Live Website Frames in the Built-In Browser (`record_step_frames` — Layer 4)
 For projects with `step` segments (only once `web_auth.status` is `"authenticated"` or `"not_needed"`):
-1. Send the step choreography to the authenticated Antigravity **`browser`** subagent (`send_message` to reuse the existing tab, or `invoke_subagent(TypeName="browser", Model="flash", ...)`):
-   - For each `step` segment, have the `browser` subagent execute the step's `actions` on the live page (`goto`, `click`, `fill`, `hover`, `scroll`, `wait_for`) and capture clean 16:9 screenshots at key moments:
+1. Execute the step choreography in the authenticated built-in browser (Antigravity's `browser` subagent via `send_message` / `invoke_subagent(TypeName="browser", Model="flash", ...)`, or Claude Desktop's built-in side-panel browser):
+   - For each `step` segment, run the step's `actions` on the live page (`goto`, `click`, `fill`, `hover`, `scroll`, `wait_for`) and capture clean 16:9 screenshots at key moments:
      - `"before"` / `"during"`: initial view or action in progress (shown during `narration`)
      - `"result"`: completed outcome on screen (shown during `after_narration`)
-   - Verify the subagent's screenshots via `BROWSER_HOST_FACTS` / `read_file`.
-2. Attach each step's screenshots via **`record_step_frames(project_id, segment_id, frames=[...])`**:
+2. Attach each step's screenshots via **`record_step_frames(project_id, segment_id, frames=[...])`** (providing either a local file `path` OR in-memory `image_b64` / `data_url`):
    ```json
    [
      {

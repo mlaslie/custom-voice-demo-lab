@@ -1,8 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, HashRouter } from "react-router-dom";
+import { HashRouter, MemoryRouter } from "react-router-dom";
 import App from "./App";
-import { inAntigravitySidecar } from "./api";
+import { isMcpAppHost } from "./api";
 import "./index.css";
 
 const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -27,6 +27,7 @@ class RootErrorBoundary extends React.Component<
             {this.state.error.message}
           </pre>
           <button
+            type="button"
             onClick={() => window.location.reload()}
             className="rounded-lg bg-brand-600 px-3 py-1.5 font-medium text-white"
           >
@@ -39,14 +40,20 @@ class RootErrorBoundary extends React.Component<
   }
 }
 
-const Router = inAntigravitySidecar() ? HashRouter : BrowserRouter;
+const initialRoute = window.__DEMOLAB_EMBED__?.initialRoute || "/";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <RootErrorBoundary>
-      <Router>
-        <App />
-      </Router>
+      {isMcpAppHost() ? (
+        <MemoryRouter initialEntries={[initialRoute]}>
+          <App />
+        </MemoryRouter>
+      ) : (
+        <HashRouter>
+          <App />
+        </HashRouter>
+      )}
     </RootErrorBoundary>
   </React.StrictMode>,
 );

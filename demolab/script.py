@@ -1,6 +1,6 @@
 """Script authoring guide (`GUIDE`) and validator (`validate`).
 
-The narration script is authored by Google Antigravity (or Claude Code) after researching the topic against
+The narration script is authored by Google Antigravity or Claude Desktop App after researching the topic against
 authoritative technical docs, recent blogs/announcements, videos, slide decks, and live website state.
 """
 from __future__ import annotations
@@ -14,9 +14,9 @@ from .models import Project, Segment
 WORDS_PER_SECOND = 2.2     # measured on the approved narrator style, pauses included
 
 GUIDE = """\
-# Writing a Grounded Voice Demo Lab Script (Google Antigravity First)
+# Writing a Grounded Voice Demo Lab Script (Google Antigravity & Claude Desktop)
 
-You write the narration and visual choreography for an automated 1080p demo/overview video voiced by Gemini TTS.
+You write the narration and visual choreography for an automated 1080p/4K demo/overview video voiced by Gemini TTS.
 
 ## 1. Ground Every Claim in Reality First (`save_research`)
 Before calling `write_script`, verify technical capabilities, product names, architecture details, CLI/API
@@ -97,11 +97,11 @@ Each action guides Antigravity's `browser` subagent (and shows in Voice Demo Stu
 - `{"op": "wait_for", "value": "text/state to wait for", "seconds": 60, "ff": true, "what": "Deploying service"}`
 - `{"op": "highlight", "target": "Result panel"}` | `{"op": "verify", "value": "Expected text on page"}`
 
-When executing a `step` in Antigravity's `browser` subagent (only after `web_auth.status` is `authenticated` or
+When executing a `step` in the host's built-in browser (only after `web_auth.status` is `authenticated` or
 `not_needed`), capture clean 16:9 screenshots (`before`, `during`, `result`) and attach them via
-`record_step_frames(project_id, segment_id, frames=[...])` with optional `highlight`
-(`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`), `zoom_to`, or `ff_what` /
-`ff_elapsed` for fast-forwarded waits.
+`record_step_frames(project_id, segment_id, frames=[...])` (passing either file `path` or `image_b64` / `data_url`)
+with optional `highlight` (`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`), `zoom_to`,
+or `ff_what` / `ff_elapsed` for fast-forwarded waits.
 
 ## 4. House Style (Project `instructions` Override Defaults)
 - Open with an intro `card`: introduce what will be shown and why it matters.

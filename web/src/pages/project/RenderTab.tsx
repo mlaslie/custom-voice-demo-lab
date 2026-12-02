@@ -15,7 +15,7 @@ import { Link } from "react-router-dom";
 import {
   api,
   effectiveWebAuthStatus,
-  inAntigravitySidecar,
+  isAntigravitySidecarOnly,
   isWebAuthReady,
   sendToAntigravity,
   videoUrl,
@@ -276,7 +276,6 @@ function RenderCard({
   onRefreshGdrive: () => void;
   onRefreshProject: () => void;
 }) {
-  const isSidecar = inAntigravitySidecar();
   const [dlBusy, setDlBusy] = useState(false);
   const [downloadedPath, setDownloadedPath] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -466,7 +465,7 @@ function RenderCard({
             </a>
           )}
 
-          {isSidecar && (
+          {(isAntigravitySidecarOnly() || driveConnected) && (
             <>
               <Button
                 size="sm"

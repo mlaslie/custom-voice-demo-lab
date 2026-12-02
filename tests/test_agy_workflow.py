@@ -350,10 +350,11 @@ def test_antigravity_sidecar_proxy_auth_and_preload(tmp_path):
     )
     try:
         base = f"http://127.0.0.1:{sidecar_port}"
+        backend_base = f"http://127.0.0.1:{backend_port}"
         deadline = time.time() + 15
         while time.time() < deadline:
             try:
-                if httpx.get(f"{base}/api/health", timeout=1.0).status_code == 200:
+                if httpx.get(f"{base}/api/health?token=secret-sidecar-token", timeout=1.0).status_code == 200:
                     break
             except Exception:
                 time.sleep(0.25)
@@ -362,11 +363,21 @@ def test_antigravity_sidecar_proxy_auth_and_preload(tmp_path):
         r_pre = httpx.get(f"{base}/preload.js", timeout=3.0)
         assert r_pre.status_code == 200 and "window.sidecar" in r_pre.text
 
-        # 2. SPA HTML injects <script src="/preload.js"></script>
+        # 2. Fail-closed Sidecar auth: unauthenticated GET / and GET /api/settings return 401
+        assert httpx.get(f"{base}/", timeout=3.0).status_code == 401
+        assert httpx.get(f"{base}/api/settings", timeout=3.0).status_code == 401
+
+        # 3. Direct backend requires X-Demolab-Token (401 without token) and has no standalone SPA route (404 even with token)
+        assert httpx.get(f"{backend_base}/", timeout=3.0).status_code == 401
+        assert httpx.get(f"{backend_base}/api/settings", timeout=3.0).status_code == 401
+        ipc_tok = (tmp_path / "home" / "ipc.token").read_text().strip()
+        assert httpx.get(f"{backend_base}/", headers={"X-Demolab-Token": ipc_tok}, timeout=3.0).status_code == 404
+
+        # 4. Token-authenticated SPA HTML injects <script src="/preload.js"></script>
         r_html = httpx.get(f"{base}/projects/prj_123?token=secret-sidecar-token", timeout=3.0)
         assert r_html.status_code == 200 and '<script src="/preload.js"></script>' in r_html.text
 
-        # 3. Unauthenticated POST is rejected with 401; token-authenticated POST succeeds!
+        # 5. Unauthenticated POST is rejected with 401; token-authenticated POST succeeds via ipc.token proxy!
         r_unauth = httpx.post(f"{base}/api/projects", json={"name": "Blocked"}, timeout=3.0)
         assert r_unauth.status_code == 401
 
@@ -494,3 +505,129 @@ def test_1080p_and_4k_pptx_mp4_renders(tmp_path, monkeypatch):
     proj = c.get(f"/api/projects/{pid}").json()
     assert proj["renders"][0]["resolution"] == "4k"
     assert proj["renders"][1]["resolution"] == "1080p"
+
+
+def test_mcp_app_resource_ipc_token_and_base64_frames(tmp_path, monkeypatch):
+    """Verify SEP-1865 ui:// MCP App resource, locked-down IPC token + PNA CORS, zero localhost URL leakage, and base64 frame ingestion."""
+    import asyncio
+    import base64
+    import io
+    from demolab import api, config, mcp_server, store
+
+    monkeypatch.setenv("DEMOLAB_FAKE_GEMINI", "1")
+    monkeypatch.setenv("DEMOLAB_REQUIRE_IPC_TOKEN", "1")
+    monkeypatch.delenv("DEMOLAB_IPC_TOKEN", raising=False)
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(config, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setattr(store, "ROOT", tmp_path / "projects")
+
+    tok = config.ipc_token()
+    assert len(tok) >= 32
+    assert (tmp_path / "ipc.token").is_file()
+    assert ((tmp_path / "ipc.token").stat().st_mode & 0o777) == 0o600
+
+    c = TestClient(api.app, base_url="http://127.0.0.1")
+
+    # 1. Unauthenticated requests return 401; standalone root is 404 even with valid IPC token; API succeeds with token
+    assert c.get("/").status_code == 401
+    assert c.get("/", headers={"X-Demolab-Token": tok}).status_code == 404
+    assert c.get("/api/settings").status_code == 401
+    assert c.get("/api/settings", headers={"X-Demolab-Token": "wrong-token"}).status_code == 401
+    assert c.get("/api/settings", headers={"X-Demolab-Token": tok}).status_code == 200
+    assert c.get(f"/api/health?ipc_token={tok}").status_code == 200
+
+    # Private Network Access preflight for Claude Desktop sandboxed opaque-origin MCP App iframe
+    r_opt = c.options(
+        "/api/settings",
+        headers={
+            "Origin": "null",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "X-Demolab-Token, Content-Type",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert r_opt.status_code == 204
+    assert r_opt.headers.get("access-control-allow-private-network") == "true"
+    assert "X-Demolab-Token" in r_opt.headers.get("access-control-allow-headers", "")
+
+    # 2. Check SEP-1865 MCP resource & open_studio wire metadata + inlined single-file HTML
+    resources = asyncio.run(mcp_server.mcp.list_resources())
+    studio_res = next(r for r in resources if str(r.uri) == mcp_server.STUDIO_APP_URI)
+    studio_wire = studio_res.model_dump(by_alias=True)
+    assert studio_wire["mimeType"] == "text/html;profile=mcp-app"
+    ui_meta = (studio_wire.get("_meta") or {}).get("ui", {})
+    assert "http://127.0.0.1:*" in ui_meta["csp"]["connectDomains"]
+    assert "http://127.0.0.1:*" in ui_meta["csp"]["resourceDomains"]
+
+    tools = asyncio.run(mcp_server.mcp.list_tools())
+    open_tool = next(t for t in tools if t.name == "open_studio")
+    open_wire = open_tool.model_dump(by_alias=True)
+    assert (open_wire.get("_meta") or {}).get("ui", {}).get("resourceUri") == mcp_server.STUDIO_APP_URI
+    assert "open_browser" not in open_wire["inputSchema"].get("properties", {})
+
+    monkeypatch.setattr(mcp_server.client, "ensure_server", lambda timeout=30: "http://127.0.0.1:54321")
+    monkeypatch.setattr(
+        mcp_server.client,
+        "call",
+        lambda method, path, **kw: c.request(method, path, headers={"X-Demolab-Token": tok}, **kw).json(),
+    )
+
+    open_res = mcp_server.open_studio(page="voice-lab")
+    assert open_res["route"] == "/voice-lab"
+    assert open_res["app_uri"] == "ui://voice-demo-lab/studio.html"
+    assert "127.0.0.1" not in json.dumps(open_res)
+    assert "127.0.0.1" not in json.dumps(mcp_server.get_settings())
+
+    app_html = mcp_server._render_mcp_app_html()
+    assert "window.__DEMOLAB_EMBED__" in app_html
+    assert '"mode": "mcp-app"' in app_html
+    assert '"initialRoute": "/voice-lab"' in app_html
+    assert '<script defer src="/assets/' not in app_html
+    assert app_html.index('<div id="root">') < app_html.rindex("<script>")
+
+    # 3. Base64 & data-URL screenshot ingestion for Claude Desktop built-in browser + Antigravity
+    hdr = {"X-Demolab-Token": tok}
+    proj = c.post(
+        "/api/projects",
+        headers=hdr,
+        json={"name": "Claude Desktop Web Demo", "base_url": "https://console.cloud.google.com/run"},
+    ).json()
+    pid = proj["id"]
+    put = c.put(
+        f"/api/projects/{pid}/segments",
+        headers=hdr,
+        json=[{"type": "step", "title": "Inspect Service", "narration": "Inspecting service.", "actions": []}],
+    )
+    step_id = put.json()["project"]["segments"][0]["id"]
+
+    buf1 = io.BytesIO()
+    Image.new("RGB", (1280, 720), (30, 90, 200)).save(buf1, format="PNG")
+    b64_raw = base64.b64encode(buf1.getvalue()).decode("ascii")
+    data_url = f"data:image/png;base64,{b64_raw}"
+
+    p_auth = c.post(
+        f"/api/projects/{pid}/web-auth",
+        headers=hdr,
+        json={
+            "status": "authenticated",
+            "detected_account": "claude-user@example.com",
+            "screenshot_b64": data_url,
+        },
+    ).json()
+    assert p_auth["web_auth"]["preview_shot"].startswith("auth_preview_")
+    assert (store.sub(pid, "checks") / p_auth["web_auth"]["preview_shot"]).is_file()
+
+    p_frames = c.post(
+        f"/api/projects/{pid}/segments/{step_id}/frames",
+        headers=hdr,
+        json={
+            "frames": [
+                {"image_b64": b64_raw, "phase": "before", "caption": "In-memory b64 frame"},
+                {"data_url": data_url, "phase": "result", "caption": "Data URL frame"},
+            ]
+        },
+    ).json()
+    saved_frames = p_frames["segments"][0]["frames"]
+    assert len(saved_frames) == 2
+    with Image.open(store.sub(pid, "frames") / saved_frames[0]["file"]) as im:
+        assert im.size == (1920, 1080)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
 import pathlib
 import subprocess
 import urllib.request
@@ -55,8 +56,11 @@ def main() -> None:
                 next_frontier.extend(c["id"] for c in children)
         frontier = next_frontier
 
-    home = pathlib.Path.home() / ".demolab"
+    home = pathlib.Path(os.environ.get("DEMOLAB_HOME", pathlib.Path.home() / ".demolab"))
     port = (home / "port").read_text().strip()
+    ipc_tok = os.environ.get("DEMOLAB_IPC_TOKEN", "").strip()
+    if not ipc_tok and (home / "ipc.token").is_file():
+        ipc_tok = (home / "ipc.token").read_text().strip()
     payload = json.dumps(
         {
             "connected": True,
@@ -64,10 +68,13 @@ def main() -> None:
             "folders": all_folders,
         }
     ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if ipc_tok:
+        headers["X-Demolab-Token"] = ipc_tok
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/gdrive/state",
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=10) as resp:

@@ -4,11 +4,11 @@ import {
   ArrowUp,
   Camera,
   CheckCircle2,
-  ExternalLink,
   FastForward,
   Globe,
   KeyRound,
   LogIn,
+  Maximize2,
   MousePointerClick,
   Plus,
   RefreshCw,
@@ -17,6 +17,7 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  X,
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import {
@@ -24,9 +25,12 @@ import {
   checkUrl,
   effectiveWebAuthStatus,
   frameUrl,
-  inAntigravitySidecar,
+  hostAgentName,
+  hostDisplayName,
+  inEmbeddedHost,
+  isMcpAppHost,
   newAction,
-  sendToAntigravity,
+  sendToHostAgent,
   webAuthAccountLabel,
   type Action,
   type ActionOp,
@@ -56,7 +60,7 @@ const AUTH_STATUS_BADGE: Record<WebAuthStatus, { label: string; tone: "green" | 
   authenticated: {
     label: "Signed In",
     tone: "green",
-    summary: "Signed in inside Antigravity Browser",
+    summary: "Signed in inside the built-in Browser pane",
   },
   not_needed: {
     label: "Public Site",
@@ -66,12 +70,12 @@ const AUTH_STATUS_BADGE: Record<WebAuthStatus, { label: string; tone: "green" | 
   confirm_account: {
     label: "Confirm Account",
     tone: "amber",
-    summary: "Confirm that the active account shown in Antigravity's Browser pane is the one you want recorded.",
+    summary: "Confirm that the active account shown in the built-in Browser pane is the one you want recorded.",
   },
   login_required: {
     label: "Sign-In Required",
     tone: "amber",
-    summary: "Sign in inside the Antigravity Browser pane, then click I'm Signed In — Verify Session.",
+    summary: "Sign in inside the built-in Browser pane, then click I'm Signed In — Verify Session.",
   },
   switching_account: {
     label: "Switching Account",
@@ -105,16 +109,25 @@ function statusBadgeIcon(status: WebAuthStatus) {
 export default function RehearseTab({ project: p, setProject, goto }: TabProps) {
   const [err, setErr] = useState("");
   const [sent, setSent] = useState("");
+  const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
+  const lightboxRef = useRef<HTMLDialogElement | null>(null);
+
+  useEffect(() => {
+    const dlg = lightboxRef.current;
+    if (!dlg) return;
+    if (lightbox && !dlg.open) dlg.showModal();
+    if (!lightbox && dlg.open) dlg.close();
+  }, [lightbox]);
 
   const steps = p.segments.filter((s) => s.type === "step");
   const showWebPanel = p.scenario !== "slides" || Boolean(p.base_url) || steps.length > 0;
   const capturedCount = steps.filter((s) => (s.frames?.length ?? 0) > 0).length;
-  const isSidecar = inAntigravitySidecar();
+  const inHost = inEmbeddedHost();
 
   if (!showWebPanel) {
     return (
       <Empty icon={<MousePointerClick className="size-6" aria-hidden="true" />} title="No live website steps">
-        This project is a slides-only demo, so no Antigravity Browser steps are required.
+        This project is a slides-only demo, so no live browser steps are required.
         <div className="mt-4">
           <Button type="button" variant="primary" onClick={() => goto("render")}>Go to Render</Button>
         </div>
@@ -138,11 +151,12 @@ export default function RehearseTab({ project: p, setProject, goto }: TabProps) 
       <BrowserSessionCard
         project={p}
         setProject={setProject}
-        isSidecar={isSidecar}
+        inHost={inHost}
         capturedCount={capturedCount}
         stepsCount={steps.length}
         onError={setErr}
         onSent={notifySent}
+        onPreviewImage={(src, caption) => setLightbox({ src, caption })}
       />
 
       {steps.length === 0 ? (
@@ -167,13 +181,52 @@ export default function RehearseTab({ project: p, setProject, goto }: TabProps) 
       ) : (
         <>
           {steps.map((s, n) => (
-            <StepActions key={s.id} n={n} s={s} pid={p.id} onSaved={setProject} />
+            <StepActions
+              key={s.id}
+              n={n}
+              s={s}
+              pid={p.id}
+              onSaved={setProject}
+              onPreviewImage={(src, caption) => setLightbox({ src, caption })}
+            />
           ))}
           <div className="flex justify-end">
             <Button type="button" variant="primary" onClick={() => goto("render")}>Continue to Render</Button>
           </div>
         </>
       )}
+
+      <dialog
+        ref={lightboxRef}
+        aria-label={lightbox?.caption || "Captured browser snapshot"}
+        onClose={() => setLightbox(null)}
+        onClick={(e) => {
+          if (e.target === lightboxRef.current) setLightbox(null);
+        }}
+        className="m-auto max-h-[90vh] w-[min(92vw,64rem)] rounded-2xl border border-zinc-200 bg-white p-3 text-zinc-900 shadow-2xl backdrop:bg-black/60 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+      >
+        {lightbox && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="truncate text-xs font-medium text-zinc-600 dark:text-zinc-300">{lightbox.caption}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Close snapshot preview"
+                onClick={() => setLightbox(null)}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+            <img
+              src={lightbox.src}
+              alt={lightbox.caption}
+              className="max-h-[80vh] w-full rounded-xl object-contain"
+            />
+          </div>
+        )}
+      </dialog>
     </div>
   );
 }
@@ -181,19 +234,21 @@ export default function RehearseTab({ project: p, setProject, goto }: TabProps) 
 function BrowserSessionCard({
   project: p,
   setProject,
-  isSidecar,
+  inHost,
   capturedCount,
   stepsCount,
   onError,
   onSent,
+  onPreviewImage,
 }: {
   project: Project;
   setProject: (p: Project) => void;
-  isSidecar: boolean;
+  inHost: boolean;
   capturedCount: number;
   stepsCount: number;
   onError: (msg: string) => void;
   onSent: (msg: string) => void;
+  onPreviewImage: (src: string, caption: string) => void;
 }) {
   const [authBusy, setAuthBusy] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
@@ -206,6 +261,11 @@ function BrowserSessionCard({
   const targetInputId = useId();
   const targetHintId = useId();
   const authStatus = effectiveWebAuthStatus(p);
+  const agentName = hostAgentName();
+  const hostName = hostDisplayName();
+  const browserRunnerDesc = isMcpAppHost()
+    ? "Claude Desktop's built-in browser"
+    : "Antigravity's built-in `browser` subagent";
 
   useEffect(() => {
     if (!targetDirty) setTargetInput(p.web_auth?.target_account ?? "");
@@ -220,16 +280,16 @@ function BrowserSessionCard({
     return () => { cancelled = true; };
   }, [p.id, p.base_url, p.web_auth?.target_account]);
 
-  const sendAgyPrompt = async (prompt: string, confirmationText: string) => {
+  const sendHostPrompt = async (prompt: string, confirmationText: string) => {
     onError("");
-    if (!isSidecar) {
-      onSent("Open Voice Demo Studio inside Google Antigravity to run this in the built-in Browser pane.");
+    if (!inHost) {
+      onSent(`Open Voice Demo Studio inside ${hostName} to run this in the built-in Browser pane.`);
       return false;
     }
     try {
-      const ok = await sendToAntigravity(prompt);
+      const ok = await sendToHostAgent(prompt);
       if (!ok) {
-        onSent("Open Voice Demo Studio inside Google Antigravity to run this in the built-in Browser pane.");
+        onSent(`Ask ${agentName} in chat to run this in the built-in Browser pane.`);
         return false;
       }
       onSent(confirmationText);
@@ -280,11 +340,11 @@ function BrowserSessionCard({
       setProject(updated);
       setTargetDirty(false);
       const acct = webAuthAccountLabel(updated.web_auth) || trimmed;
-      if (isSidecar) {
+      if (inHost) {
         const prompt =
           `Confirmed active browser account${acct ? ` (${acct})` : ""} in Voice Demo Studio for project ` +
           `"${p.name}" (${p.id}). You may proceed with step capture when ready.`;
-        await sendToAntigravity(prompt).catch(() => false);
+        await sendToHostAgent(prompt).catch(() => false);
       }
       onSent(acct ? `Confirmed account: ${acct}.` : "Account confirmed and ready.");
     });
@@ -299,20 +359,20 @@ function BrowserSessionCard({
       setProject(res.project);
       setSwitchPlan(res.switch_plan);
       setTargetDirty(false);
-      if (isSidecar && res.switch_plan?.agent_instructions) {
+      if (inHost && res.switch_plan?.agent_instructions) {
         const prompt =
           `Switch browser account / log out for demo project "${p.name}" (${p.id})` +
           `${clearStepFrames ? " (captured step frames cleared)" : ""}.\n\n` +
           `${res.switch_plan.agent_instructions}`;
-        const ok = await sendToAntigravity(prompt).catch(() => false);
+        const ok = await sendToHostAgent(prompt).catch(() => false);
         if (ok) {
-          onSent("Account switch instructions sent to Antigravity chat.");
+          onSent(`Account switch instructions sent to ${agentName} chat.`);
           return;
         }
       }
       const modeLabel =
         res.switch_plan?.strategy === "idp_account_chooser" ? "Account Chooser" : "Origin Storage Wipe";
-      onSent(`Switch prepared (${modeLabel}). Sign in inside the Antigravity Browser pane, then verify.`);
+      onSent(`Switch prepared (${modeLabel}). Sign in inside the built-in Browser pane, then verify.`);
     });
 
   const targetClause = targetInput.trim() ? ` Expected account / project: "${targetInput.trim()}".` : "";
@@ -404,11 +464,11 @@ function BrowserSessionCard({
             <span>
               Account switch in progress
               {p.web_auth?.target_account ? ` for "${p.web_auth.target_account}"` : ""}. Complete login in the
-              Antigravity Browser pane, then click <strong>I&apos;m Signed In — Verify Session</strong>.
+              built-in Browser pane, then click <strong>I&apos;m Signed In — Verify Session</strong>.
             </span>
           ) : (
             <span>
-              Login wall detected{authWallLabel ? ` (${authWallLabel})` : ""}. Sign in inside the Antigravity Browser
+              Login wall detected{authWallLabel ? ` (${authWallLabel})` : ""}. Sign in inside the built-in Browser
               pane, then click <strong>I&apos;m Signed In — Verify Session</strong>.
             </span>
           )}
@@ -519,30 +579,38 @@ function BrowserSessionCard({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Preflight Browser Snapshot</h3>
               {previewSrc && (
-                <a
-                  href={previewSrc}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPreviewImage(
+                      previewSrc,
+                      `Preflight snapshot — ${checkedUrl || p.base_url || p.name} (${badgeMeta.label})`,
+                    )
+                  }
                   className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
                 >
-                  Full size <ExternalLink className="size-3" aria-hidden="true" />
-                </a>
+                  Full size <Maximize2 className="size-3" aria-hidden="true" />
+                </button>
               )}
             </div>
 
             {previewSrc ? (
-              <a
-                href={previewSrc}
-                target="_blank"
-                rel="noreferrer"
-                className="group block overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900"
+              <button
+                type="button"
+                onClick={() =>
+                  onPreviewImage(
+                    previewSrc,
+                    `Preflight snapshot — ${checkedUrl || p.base_url || p.name} (${badgeMeta.label})`,
+                  )
+                }
+                className="group block w-full overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 text-left dark:border-zinc-800 dark:bg-zinc-900"
               >
                 <img
                   src={previewSrc}
                   alt={`Browser session preflight view for ${checkedUrl || p.base_url || p.name} (${badgeMeta.label})`}
                   className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
                 />
-              </a>
+              </button>
             ) : (
               <div className="flex aspect-video w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 bg-white/70 px-4 text-center text-xs text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900/50">
                 <Globe className="size-5 text-zinc-400" aria-hidden="true" />
@@ -574,12 +642,12 @@ function BrowserSessionCard({
                 busy={authBusy}
                 icon={<CheckCircle2 className="size-3.5" aria-hidden="true" />}
                 onClick={() =>
-                  void sendAgyPrompt(
-                    `I signed in inside the Antigravity Browser pane for demo project "${p.name}" (${p.id}) at ` +
-                      `${p.base_url || "the target website"}.${targetClause} Please resume the existing \`browser\` ` +
-                      `subagent, re-run the 3-layer login and active-identity probe, save a 16:9 preflight ` +
-                      `screenshot_path, and call record_web_auth.`,
-                    "Verification request sent to Antigravity chat.",
+                  void sendHostPrompt(
+                    `I signed in inside the built-in Browser pane for demo project "${p.name}" (${p.id}) at ` +
+                      `${p.base_url || "the target website"}.${targetClause} Please re-run the 3-layer login and ` +
+                      `active-identity probe in ${browserRunnerDesc}, capture a 16:9 preflight screenshot ` +
+                      `(screenshot_path or screenshot_b64), and call record_web_auth.`,
+                    `Verification request sent to ${agentName} chat.`,
                   )
                 }
               >
@@ -595,16 +663,12 @@ function BrowserSessionCard({
                 disabled={authBusy}
                 icon={<LogIn className="size-3.5" aria-hidden="true" />}
                 onClick={() => {
-                  if (!isSidecar) {
-                    window.open(loginActionUrl, "_blank", "noopener,noreferrer");
-                    return;
-                  }
                   const target = targetInput.trim();
-                  void sendAgyPrompt(
-                    `Open the sign-in URL (${loginActionUrl}) in Antigravity's built-in Browser pane for demo ` +
+                  void sendHostPrompt(
+                    `Open the sign-in URL (${loginActionUrl}) in ${browserRunnerDesc} for demo ` +
                       `project "${p.name}" (${p.id})${target ? ` so I can sign in as "${target}"` : ""}, and wait for ` +
                       `me to finish signing in.`,
-                    "Opened login instructions in Antigravity chat.",
+                    `Opened login instructions in ${agentName} chat.`,
                   );
                 }}
               >
@@ -619,14 +683,14 @@ function BrowserSessionCard({
               disabled={authBusy}
               icon={<Globe className="size-3.5" aria-hidden="true" />}
               onClick={() =>
-                void sendAgyPrompt(
+                void sendHostPrompt(
                   `Run the 3-layer login and active-identity preflight probe on ${p.base_url || "the target website"} ` +
-                    `inside Antigravity's built-in \`browser\` subagent for demo project "${p.name}" (${p.id}).` +
+                    `using ${browserRunnerDesc} for demo project "${p.name}" (${p.id}).` +
                     `${targetClause} Check host-level auth blocks (idp_blocked), URL redirects (login_url), and DOM ` +
                     `login signals (dom_login_form). If signed in, extract detected_account and ` +
-                    `detected_org_or_project, capture a 16:9 preflight screenshot_path, and call record_web_auth ` +
-                    `(use status="confirm_account" until confirmed, or "login_required" if logged out).`,
-                  "Browser session probe sent to Antigravity chat.",
+                    `detected_org_or_project, capture a 16:9 preflight screenshot (screenshot_path or screenshot_b64), ` +
+                    `and call record_web_auth (use status="confirm_account" until confirmed, or "login_required" if logged out).`,
+                  `Browser session probe sent to ${agentName} chat.`,
                 )
               }
             >
@@ -655,30 +719,30 @@ function BrowserSessionCard({
           </div>
           <p className="text-xs text-zinc-500">
             {stepsCount > 0
-              ? "Antigravity's built-in browser subagent runs each step live and captures crisp 1080p before, during, and result frames."
+              ? "The built-in browser runs each step live and captures crisp 1080p before, during, and result frames."
               : "Step frames will appear here once step segments are written into your script."}
           </p>
         </div>
         {stepsCount > 0 &&
-          (isSidecar ? (
+          (inHost ? (
             <Button
               type="button"
               size="sm"
               variant="primary"
               icon={<Sparkles className="size-3.5" aria-hidden="true" />}
               onClick={() =>
-                void sendAgyPrompt(
-                  `Execute the web steps for demo project "${p.name}" (${p.id}) in Antigravity's built-in \`browser\` ` +
-                    `subagent (verifying the active browser session first if needed) and save before/during/result ` +
-                    `screenshots with record_step_frames.`,
-                  "Step capture instruction sent to Antigravity chat.",
+                void sendHostPrompt(
+                  `Execute the web steps for demo project "${p.name}" (${p.id}) in ${browserRunnerDesc} ` +
+                    `(verifying the active browser session first if needed) and save before/during/result ` +
+                    `screenshots with record_step_frames (using path or image_b64).`,
+                  `Step capture instruction sent to ${agentName} chat.`,
                 )
               }
             >
-              Capture Steps in AGY Browser
+              Capture Steps in Browser
             </Button>
           ) : (
-            <span className="text-xs text-zinc-500">Ask Antigravity in chat to capture web steps.</span>
+            <span className="text-xs text-zinc-500">Ask {agentName} in chat to capture web steps.</span>
           ))}
       </div>
 
@@ -687,8 +751,8 @@ function BrowserSessionCard({
         title="Switch browser account"
         body={
           targetInput.trim()
-            ? `Switch the Antigravity Browser session to "${targetInput.trim()}" for ${p.base_url || "this site"}?`
-            : `Log out or switch the active account in Antigravity's Browser pane for ${p.base_url || "this site"}?`
+            ? `Switch the built-in Browser session to "${targetInput.trim()}" for ${p.base_url || "this site"}?`
+            : `Log out or switch the active account in the built-in Browser pane for ${p.base_url || "this site"}?`
         }
         confirmLabel="Switch Account"
         cancelLabel="Cancel"
@@ -711,11 +775,13 @@ function StepActions({
   s,
   pid,
   onSaved,
+  onPreviewImage,
 }: {
   n: number;
   s: Segment;
   pid: string;
   onSaved: (p: Project) => void;
+  onPreviewImage: (src: string, caption: string) => void;
 }) {
   const [acts, setActs] = useState<Action[]>(s.actions);
   const [dirty, setDirty] = useState(false);
@@ -869,25 +935,28 @@ function StepActions({
 
         {frames.length > 0 && (
           <div className="grid gap-2 sm:grid-cols-3">
-            {frames.map((f) => (
-              <a
-                key={f.id}
-                href={frameUrl(pid, f.file)}
-                target="_blank"
-                rel="noreferrer"
-                className="group block overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800"
-              >
-                <img
-                  src={frameUrl(pid, f.file)}
-                  alt={f.caption || f.phase}
-                  className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
-                />
-                <div className="flex items-center justify-between gap-1 bg-zinc-50 px-2.5 py-1 text-xs dark:bg-zinc-900">
-                  <Badge tone={f.phase === "result" ? "green" : "blue"}>{f.phase}</Badge>
-                  <span className="truncate text-zinc-500">{f.caption || f.ff_what || f.file}</span>
-                </div>
-              </a>
-            ))}
+            {frames.map((f) => {
+              const src = frameUrl(pid, f.file);
+              const caption = f.caption || f.ff_what || `${s.title || `Step ${n + 1}`} (${f.phase})`;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => onPreviewImage(src, caption)}
+                  className="group block overflow-hidden rounded-xl border border-zinc-200 text-left dark:border-zinc-800"
+                >
+                  <img
+                    src={src}
+                    alt={f.caption || f.phase}
+                    className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
+                  />
+                  <div className="flex items-center justify-between gap-1 bg-zinc-50 px-2.5 py-1 text-xs dark:bg-zinc-900">
+                    <Badge tone={f.phase === "result" ? "green" : "blue"}>{f.phase}</Badge>
+                    <span className="truncate text-zinc-500">{f.caption || f.ff_what || f.file}</span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

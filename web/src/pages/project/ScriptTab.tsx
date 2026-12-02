@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, BookOpenCheck, CheckCircle2, Circle, LayoutTemplate, MousePointerClick, PenLine, Plus, Presentation, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, frameUrl, inAntigravitySidecar, newSegment, sendToAntigravity, slideUrl, speakSeconds, type Project, type Segment, type SegType } from "../../api";
+import { api, frameUrl, hostAgentName, inAntigravitySidecar, newSegment, sendToAntigravity, slideUrl, speakSeconds, type Project, type Segment, type SegType } from "../../api";
 import { VoiceButton } from "../../components/hooks";
 import { Alert, Badge, Button, Empty, Field } from "../../components/ui";
 import type { TabProps } from "../Project";
@@ -49,10 +49,10 @@ export default function ScriptTab({ project: p, setProject, goto, speed }: TabPr
       setProject(updated);
       const hasMissingFrames = updated.segments.some((s) => s.type === "step" && (!s.frames || s.frames.length === 0));
       const msg = hasMissingFrames
-        ? `I approved the script for "${updated.name}" (${updated.id}). Please capture any remaining AGY Browser step frames and render the final MP4.`
+        ? `I approved the script for "${updated.name}" (${updated.id}). Please capture any remaining built-in browser step frames and render the final MP4.`
         : `I approved the script for "${updated.name}" (${updated.id}). Please render the final MP4 video now.`;
       await sendToAntigravity(msg);
-      setNotice("Script approved & render request sent to Antigravity chat.");
+      setNotice(`Script approved & render request sent to ${hostAgentName()} chat.`);
       setTimeout(() => setNotice(""), 4000);
     } catch (e) {
       setErr((e as Error).message);
@@ -100,7 +100,7 @@ export default function ScriptTab({ project: p, setProject, goto, speed }: TabPr
             </Button>
             {isSidecar && (
               <Button size="sm" variant="primary" busy={busy} icon={<Sparkles className="size-3.5" />} onClick={approveAndOrchestrate}>
-                Approve & Render in AGY
+                Approve &amp; Render in {hostAgentName()}
               </Button>
             )}
           </div>

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import pathlib
+import secrets
 import threading
 import time
 import uuid
@@ -30,9 +31,37 @@ DEFAULT_HOME = pathlib.Path.home() / ".demolab"
 HOME = pathlib.Path(os.environ.get("DEMOLAB_HOME", DEFAULT_HOME))
 SETTINGS = HOME / "settings.json"
 KEYRING_SERVICE = "demolab"
-PORT = int(os.environ.get("DEMOLAB_PORT", "8765"))
+PORT = int(os.environ.get("DEMOLAB_PORT", "0"))
 
 _lock = threading.Lock()
+
+
+def ipc_token_file() -> pathlib.Path:
+    return HOME / "ipc.token"
+
+
+def ipc_token() -> str:
+    """Return or initialize the 0600 local IPC secret shared only with Antigravity Sidecar & MCP App."""
+    env_tok = os.environ.get("DEMOLAB_IPC_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    with _lock:
+        f = ipc_token_file()
+        if f.is_file():
+            try:
+                tok = f.read_text().strip()
+                if len(tok) >= 24:
+                    return tok
+            except OSError:
+                pass
+        HOME.mkdir(parents=True, exist_ok=True)
+        tok = secrets.token_urlsafe(32)
+        tmp = HOME / "ipc.token.tmp"
+        tmp.write_text(tok)
+        tmp.chmod(0o600)
+        tmp.replace(f)
+        f.chmod(0o600)
+        return tok
 
 
 DEFAULT_STYLE = "clear, warm, confident product-demo narrator; unhurried pace"

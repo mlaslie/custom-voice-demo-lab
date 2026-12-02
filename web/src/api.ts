@@ -1,11 +1,21 @@
+import { App as McpExtApp, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
+
 export type Scenario = "slides" | "website" | "hybrid";
 export type Resolution = "1080p" | "4k";
 export type SegType = "card" | "slide" | "step";
 export type ActionOp =
   | "goto" | "click" | "fill" | "press" | "hover" | "scroll" | "wait" | "wait_for" | "highlight" | "unhighlight" | "verify";
 
+export interface DemolabEmbedConfig {
+  mode: "mcp-app";
+  apiBase: string;
+  ipcToken: string;
+  initialRoute?: string;
+}
+
 declare global {
   interface Window {
+    __DEMOLAB_EMBED__?: DemolabEmbedConfig;
     sidecar?: {
       conversationId?: string | null;
       agent?: {
@@ -16,10 +26,10 @@ declare global {
   }
 }
 
-// Capture Antigravity Sidecar token on initial load so SPA route transitions keep authenticating writes.
+// Capture Antigravity Sidecar token on initial load so SPA route transitions keep authenticating requests.
 const SIDECAR_TOKEN_KEY = "demolab_sidecar_token";
 function resolveSidecarToken(): string {
-  if (typeof window === "undefined") return "";
+  if (typeof window === "undefined" || isMcpAppHost()) return "";
   const fromUrl = new URLSearchParams(window.location.search).get("token") || "";
   if (fromUrl) {
     try { sessionStorage.setItem(SIDECAR_TOKEN_KEY, fromUrl); } catch { /* ignore */ }
@@ -27,23 +37,133 @@ function resolveSidecarToken(): string {
   }
   try { return sessionStorage.getItem(SIDECAR_TOKEN_KEY) || ""; } catch { return ""; }
 }
-const INITIAL_SIDECAR_TOKEN = resolveSidecarToken();
+const INITIAL_SIDECAR_TOKEN = typeof window !== "undefined" && !window.__DEMOLAB_EMBED__ ? resolveSidecarToken() : "";
 
-export function inAntigravitySidecar(): boolean {
-  if (typeof window === "undefined") return false;
+export function isMcpAppHost(): boolean {
+  return typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app";
+}
+
+export function isAntigravitySidecarOnly(): boolean {
+  if (typeof window === "undefined" || isMcpAppHost()) return false;
   if (window.sidecar?.agent) return true;
   const sp = new URLSearchParams(window.location.search);
   return Boolean(INITIAL_SIDECAR_TOKEN || sp.get("conversationId"));
 }
 
-function withTokenQuery(url: string): string {
-  const token = resolveSidecarToken() || INITIAL_SIDECAR_TOKEN;
-  if (!token) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}token=${encodeURIComponent(token)}`;
+/** True whenever Studio runs inside an embedded host (Antigravity Sidecar or Claude Desktop MCP App). */
+export function inEmbeddedHost(): boolean {
+  return isMcpAppHost() || isAntigravitySidecarOnly();
 }
 
-export async function sendToAntigravity(message: string): Promise<boolean> {
+export const inAntigravitySidecar = inEmbeddedHost;
+
+export function hostDisplayName(): string {
+  return isMcpAppHost() ? "Claude Desktop" : "AGY Sidecar";
+}
+
+export function hostAgentName(): string {
+  return isMcpAppHost() ? "Claude" : "Antigravity";
+}
+
+type RouteListener = (route: string) => void;
+const routeListeners = new Set<RouteListener>();
+export function onEmbeddedRouteChange(fn: RouteListener): () => void {
+  routeListeners.add(fn);
+  return () => {
+    routeListeners.delete(fn);
+  };
+}
+
+function routeFromArgsOrResult(obj: Record<string, unknown> | undefined | null): string {
+  if (!obj) return "";
+  if (typeof obj.route === "string" && obj.route.trim()) return obj.route.trim();
+  const page = typeof obj.page === "string" ? obj.page.trim() : "";
+  const pid = typeof obj.project_id === "string" ? obj.project_id.trim() : "";
+  if (page === "setup" || page === "auth" || page === "voice-lab" || page === "settings") {
+    return `/${page}`;
+  }
+  if (pid) return `/projects/${pid}`;
+  return "";
+}
+
+let mcpAppInstance: McpExtApp | null = null;
+let mcpReadyPromise: Promise<void> | null = null;
+
+if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
+  try {
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.9.0" }, {}, { autoResize: true });
+    app.ontoolinput = (params) => {
+      const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
+      if (r) routeListeners.forEach((fn) => fn(r));
+    };
+    app.ontoolresult = (result) => {
+      const sc = (result as { structuredContent?: Record<string, unknown> } | undefined)?.structuredContent;
+      const r = routeFromArgsOrResult(sc);
+      if (r) routeListeners.forEach((fn) => fn(r));
+    };
+    app.onhostcontextchanged = (ctx) => {
+      if (ctx.theme === "dark" || ctx.theme === "light") {
+        applyDocumentTheme(ctx.theme);
+        document.documentElement.classList.toggle("dark", ctx.theme === "dark");
+      }
+      if (ctx.styles?.variables) {
+        applyHostStyleVariables(ctx.styles.variables);
+      }
+    };
+    mcpAppInstance = app;
+    mcpReadyPromise = app
+      .connect()
+      .then(() => {
+        const ctx = app.getHostContext();
+        if (ctx?.theme === "dark" || ctx?.theme === "light") {
+          applyDocumentTheme(ctx.theme);
+          document.documentElement.classList.toggle("dark", ctx.theme === "dark");
+        }
+        if (ctx?.styles?.variables) {
+          applyHostStyleVariables(ctx.styles.variables);
+        }
+      })
+      .catch(() => {});
+  } catch {
+    mcpAppInstance = null;
+  }
+}
+
+function resolveApiUrl(url: string): string {
+  if (isMcpAppHost() && window.__DEMOLAB_EMBED__?.apiBase && url.startsWith("/")) {
+    return `${window.__DEMOLAB_EMBED__.apiBase.replace(/\/$/, "")}${url}`;
+  }
+  return url;
+}
+
+function withTokenQuery(url: string, includeIpcInQuery = false): string {
+  const full = resolveApiUrl(url);
+  if (isMcpAppHost()) {
+    if (!includeIpcInQuery) return full;
+    const ipc = window.__DEMOLAB_EMBED__?.ipcToken || "";
+    if (!ipc) return full;
+    const sep = full.includes("?") ? "&" : "?";
+    return `${full}${sep}ipc_token=${encodeURIComponent(ipc)}`;
+  }
+  const token = resolveSidecarToken() || INITIAL_SIDECAR_TOKEN;
+  if (!token) return full;
+  const sep = full.includes("?") ? "&" : "?";
+  return `${full}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export async function sendToHostAgent(message: string): Promise<boolean> {
+  if (isMcpAppHost() && mcpAppInstance) {
+    try {
+      if (mcpReadyPromise) await mcpReadyPromise;
+      const res = await mcpAppInstance.sendMessage({
+        role: "user",
+        content: [{ type: "text", text: message }],
+      });
+      return !res?.isError;
+    } catch {
+      return false;
+    }
+  }
   if (!window.sidecar?.agent) return false;
   if (window.sidecar.conversationId) {
     await window.sidecar.agent.sendMessage(message, window.sidecar.conversationId);
@@ -52,6 +172,8 @@ export async function sendToAntigravity(message: string): Promise<boolean> {
   }
   return true;
 }
+
+export const sendToAntigravity = sendToHostAgent;
 
 export interface Action {
   op: ActionOp;
@@ -437,8 +559,13 @@ export interface Job {
 }
 
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const token = resolveSidecarToken() || INITIAL_SIDECAR_TOKEN;
   const h: Record<string, string> = { ...(extra || {}) };
+  if (isMcpAppHost()) {
+    const ipc = window.__DEMOLAB_EMBED__?.ipcToken || "";
+    if (ipc) h["X-Demolab-Token"] = ipc;
+    return h;
+  }
+  const token = resolveSidecarToken() || INITIAL_SIDECAR_TOKEN;
   if (token) h["X-Sidecar-Token"] = token;
   return h;
 }
@@ -483,6 +610,7 @@ function setWebAuthReq(
 
 export const api = {
   settings: () => req<Settings>("GET", "/api/settings"),
+  uiState: () => req<{ route: string; updated_at: number }>("GET", "/api/ui-state"),
   saveSettings: (s: Partial<Settings>) => req<Settings>("PUT", "/api/settings", s),
   chooseOutputDir: () => req<{ canceled: boolean; path: string }>("POST", "/api/settings/choose-output-dir"),
   models: () => req<{ name: string; display?: string; methods: string[] }[]>("GET", "/api/models"),
@@ -589,11 +717,11 @@ export const api = {
   gdriveStatus: () => req<GDriveStatus>("GET", "/api/gdrive/status"),
 };
 
-export const slideUrl = (pid: string, n: number) => withTokenQuery(`/api/projects/${pid}/slides/${n}`);
-export const frameUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/frames/${encodeURIComponent(name)}`);
-export const checkUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/checks/${encodeURIComponent(name)}`);
-export const videoUrl = (pid: string, i: number) => withTokenQuery(`/api/projects/${pid}/renders/${i}/video`);
-export const videoDownloadUrl = (pid: string, i: number) => withTokenQuery(`/api/projects/${pid}/renders/${i}/video?download=1`);
+export const slideUrl = (pid: string, n: number) => withTokenQuery(`/api/projects/${pid}/slides/${n}`, true);
+export const frameUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/frames/${encodeURIComponent(name)}`, true);
+export const checkUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/checks/${encodeURIComponent(name)}`, true);
+export const videoUrl = (pid: string, i: number) => withTokenQuery(`/api/projects/${pid}/renders/${i}/video`, true);
+export const videoDownloadUrl = (pid: string, i: number) => withTokenQuery(`/api/projects/${pid}/renders/${i}/video?download=1`, true);
 
 export const newAction = (op: ActionOp = "click"): Action =>
   ({ op, selector: "", target: "", value: "", seconds: 0, ff: false, what: "", label: "" });

@@ -1,7 +1,7 @@
 [project]
 name = "demolab"
-version = "0.8.0"
-description = "Voice Demo Lab: Antigravity-first plugin for automated, research-grounded narrated demo videos from slides and websites."
+version = "0.9.0"
+description = "Voice Demo Lab: self-contained embedded plugin for Google Antigravity and Claude Desktop App to automate research-grounded narrated demo videos from slides and websites."
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",

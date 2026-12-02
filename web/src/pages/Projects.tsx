@@ -21,7 +21,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   api,
+  hostAgentName,
   inAntigravitySidecar,
+  isAntigravitySidecarOnly,
   sendToAntigravity,
   videoUrl,
   type GDriveStatus,
@@ -326,7 +328,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
 
       {list && list.length === 0 && (
         <Empty icon={<Presentation className="size-6" />} title="No generated demos yet">
-          <p>Ask Antigravity in chat to create a grounded narrated demo from slides or a live website.</p>
+          <p>Ask {hostAgentName()} in chat to create a grounded narrated demo from slides or a live website.</p>
           {inAntigravitySidecar() && (
             <div className="mt-4 flex justify-center">
               <Button
@@ -335,7 +337,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                 icon={<Sparkles className="size-3.5" />}
                 onClick={() => askAgy("Create a narrated demo video from the slides in this session using Voice Demo Lab.")}
               >
-                Start Slide Demo in AGY
+                Start Slide Demo in {hostAgentName()}
               </Button>
             </div>
           )}
@@ -450,7 +452,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                                 <ExternalLink className="size-3" /> Drive
                               </a>
                             ) : (
-                              inAntigravitySidecar() && (
+                              (isAntigravitySidecarOnly() || gdrive?.connected) && (
                                 <button
                                   type="button"
                                   onClick={() => handleDriveClick(p, r)}

@@ -1,14 +1,18 @@
-"""In-Antigravity (AGY) Browser onboarding, frame ingestion, and pre-render readiness checks.
+"""Built-in Browser onboarding, frame ingestion, and pre-render readiness checks.
 
 All live website demos (e.g. Google Cloud Console, SaaS dashboards, localhost apps) run 100% inside
-Antigravity's built-in `browser` subagent — zero external Playwright windows:
-  1. Onboarding check: AGY's browser navigates to `base_url`, checks if the user is signed in, pauses for
-     interactive sign-in inside the AGY Browser Pane if needed, and records status via `record_web_auth`.
-  2. Live step execution & capture: AGY's browser performs each `step` segment's actions and captures
-     `before` / `during` / `result` screenshots, which are normalized to 1080p here via `record_step_frames`.
+the host's built-in browser (Google Antigravity's `browser` subagent or Claude Desktop's built-in
+Chromium side-panel browser) — zero external Playwright or standalone browser windows:
+  1. Onboarding check: the built-in browser navigates to `base_url`, checks if the user is signed in,
+     pauses for interactive sign-in inside the Browser pane if needed, and records status via `record_web_auth`.
+  2. Live step execution & capture: the built-in browser performs each `step` segment's actions and captures
+     `before` / `during` / `result` screenshots (via local file `path` or `image_b64` / `data_url`), which
+     are normalized to 1080p/4K here via `record_step_frames`.
 """
 from __future__ import annotations
 
+import base64
+import io
 import pathlib
 import time
 import urllib.parse
@@ -257,6 +261,16 @@ def _fit_1080p(img: Image.Image) -> Image.Image:
     return canvas
 
 
+def _decode_image_b64(raw_b64: str) -> Image.Image:
+    """Decode a raw base64 string or `data:image/...;base64,...` data URL into a PIL Image."""
+    cleaned = raw_b64.strip()
+    if cleaned.startswith("data:") and "," in cleaned:
+        cleaned = cleaned.split(",", 1)[1]
+    raw_bytes = base64.b64decode(cleaned)
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        return im.copy()
+
+
 def record_web_auth(
     pid: str,
     status: str,
@@ -268,15 +282,17 @@ def record_web_auth(
     auth_wall_kind: str = "",
     login_url: str = "",
     screenshot_path: str = "",
+    screenshot_b64: str = "",
     clear_step_frames: bool = False,
     confirm_override: bool = False,
     notes: str = "",
 ) -> Project:
-    """Record the result of probing/verifying user login and active identity in Antigravity's browser."""
+    """Record the result of probing/verifying user login and active identity in the built-in browser."""
     det_acct = detected_account.strip()
     det_org = detected_org_or_project.strip()
     hint = account_hint.strip() or " · ".join(x for x in (det_acct, det_org) if x)
     shot_str = (screenshot_path or "").strip()
+    shot_b64 = (screenshot_b64 or "").strip()
 
     def apply(p: Project):
         effective_target = p.web_auth.target_account if target_account is None else target_account.strip()
@@ -293,6 +309,7 @@ def record_web_auth(
                 auth_wall_kind.strip(),
                 login_url.strip(),
                 shot_str,
+                shot_b64,
                 notes.strip(),
             ))
         )
@@ -337,7 +354,16 @@ def record_web_auth(
             updated_at=time.time(),
         )
 
-        if shot_str:
+        if shot_b64:
+            checks_dir = store.sub(pid, "checks")
+            new_shot = f"auth_preview_{new_id('')[:6]}.png"
+            im = _decode_image_b64(shot_b64)
+            _fit_1080p(im).save(checks_dir / new_shot, format="PNG")
+            old_shot = pathlib.Path(auth.preview_shot).name if auth.preview_shot else ""
+            if old_shot and old_shot != new_shot:
+                (checks_dir / old_shot).unlink(missing_ok=True)
+            auth.preview_shot = new_shot
+        elif shot_str:
             src = pathlib.Path(shot_str).expanduser()
             if src.is_file():
                 checks_dir = store.sub(pid, "checks")
@@ -440,7 +466,7 @@ def record_step_frames(
     frames_in: list[dict],
     append: bool = False,
 ) -> Project:
-    """Ingest 1+ screenshots captured by Antigravity's browser subagent for a `step` segment."""
+    """Ingest 1+ screenshots captured by the built-in browser for a `step` segment."""
     if not frames_in:
         raise ValueError("Provide at least one captured screenshot in `frames`.")
 
@@ -454,21 +480,28 @@ def record_step_frames(
     built: list[StepFrame] = []
 
     for offset, raw in enumerate(frames_in):
+        raw_b64 = str(raw.get("image_b64") or raw.get("data_url") or raw.get("screenshot_b64") or "").strip()
         src_str = str(raw.get("path") or raw.get("file") or "").strip()
-        if not src_str:
-            raise ValueError(f"Frame {offset + 1} is missing `path` (local screenshot file path).")
-        src = pathlib.Path(src_str).expanduser()
-        if not src.is_file():
-            cand = frames_dir / src.name
-            if cand.is_file():
-                src = cand
-            else:
-                raise FileNotFoundError(f"Screenshot file not found: {src}")
+        if not raw_b64 and not src_str:
+            raise ValueError(
+                f"Frame {offset + 1} is missing `path` (local screenshot file path) or `image_b64` / `data_url`."
+            )
 
         fid = new_id("frm_")
         out_name = f"{seg_id}_{start_idx + offset + 1:02d}_{fid[-6:]}.png"
-        with Image.open(src) as im:
+        if raw_b64:
+            im = _decode_image_b64(raw_b64)
             _fit_1080p(im).save(frames_dir / out_name, format="PNG")
+        else:
+            src = pathlib.Path(src_str).expanduser()
+            if not src.is_file():
+                cand = frames_dir / src.name
+                if cand.is_file():
+                    src = cand
+                else:
+                    raise FileNotFoundError(f"Screenshot file not found: {src}")
+            with Image.open(src) as im:
+                _fit_1080p(im).save(frames_dir / out_name, format="PNG")
 
         hl = HighlightBox.model_validate(raw["highlight"]) if raw.get("highlight") else None
         zm = HighlightBox.model_validate(raw["zoom_to"]) if raw.get("zoom_to") else None

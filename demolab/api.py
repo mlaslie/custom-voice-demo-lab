@@ -1,7 +1,9 @@
-"""Local HTTP API + Studio static assets. Binds to 127.0.0.1; rejects non-local Host/Origin headers."""
+"""Local IPC HTTP API for Voice Demo Studio (Antigravity Sidecar & Claude Desktop MCP App only)."""
 from __future__ import annotations
 
 import base64
+import hmac
+import os
 import pathlib
 import shutil
 import subprocess
@@ -9,18 +11,25 @@ import sys
 import time
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import agy_browser, audio_input, config, gdrive_store, gemini, jobs, pipeline, script, sources, store
 from .models import Project, ProjectResolution, ResearchItem, Resolution, Scenario, Segment, WebAuth, WebAuthStatus
 
-STATIC = pathlib.Path(__file__).parent / "static"
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 _RECENT_DOWNLOADS: dict[tuple[str, int], pathlib.Path] = {}
+_UI_STATE: dict[str, object] = {"route": "/", "updated_at": 0.0}
 
-app = FastAPI(title="Voice Demo Lab", version="0.8.0")
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Demolab-Token, X-Sidecar-Token, Range",
+    "Access-Control-Expose-Headers": "X-Seconds, X-Words-Per-Minute, Content-Range, Accept-Ranges",
+    "Access-Control-Allow-Private-Network": "true",
+}
+
+app = FastAPI(title="Voice Demo Lab", version="0.9.0")
 
 
 @app.middleware("http")
@@ -28,12 +37,35 @@ async def local_only(request: Request, call_next):
     host = (request.headers.get("host") or "").rsplit(":", 1)[0]
     if host not in ALLOWED_HOSTS:
         return JSONResponse({"detail": "forbidden host"}, status_code=403)
-    # Writes only from local pages (including AGY sidecar proxy) or non-browser local clients.
-    origin = request.headers.get("origin")
-    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and \
-            origin.split("://", 1)[-1].rsplit(":", 1)[0] not in ALLOWED_HOSTS:
-        return JSONResponse({"detail": "forbidden origin"}, status_code=403)
-    return await call_next(request)
+
+    if request.method == "OPTIONS":
+        return Response(status_code=204, headers=CORS_HEADERS)
+
+    provided_ipc = (
+        request.headers.get("x-demolab-token")
+        or request.query_params.get("ipc_token")
+        or ""
+    )
+    expected_ipc = config.ipc_token()
+    valid_ipc = bool(provided_ipc) and hmac.compare_digest(provided_ipc, expected_ipc)
+
+    if os.environ.get("DEMOLAB_REQUIRE_IPC_TOKEN") == "1" and not valid_ipc:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+
+    if not valid_ipc:
+        origin = request.headers.get("origin")
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and origin
+            and origin.split("://", 1)[-1].rsplit(":", 1)[0] not in ALLOWED_HOSTS
+        ):
+            return JSONResponse({"detail": "forbidden origin"}, status_code=403)
+
+    response = await call_next(request)
+    if valid_ipc:
+        for k, v in CORS_HEADERS.items():
+            response.headers.setdefault(k, v)
+    return response
 
 
 @app.exception_handler(KeyError)
@@ -52,9 +84,8 @@ async def bad_request(_, e: ValueError):
 
 
 @app.exception_handler(config.SetupNeeded)
-async def setup_needed(request: Request, e: config.SetupNeeded):
-    url = f"{str(request.base_url).rstrip('/')}/setup"
-    return JSONResponse({"detail": f"{e} Open {url}", "setup_url": url}, status_code=428)
+async def setup_needed(_, e: config.SetupNeeded):
+    return JSONResponse({"detail": str(e), "setup_route": "/setup"}, status_code=428)
 
 
 @app.exception_handler(StopIteration)
@@ -67,11 +98,30 @@ async def gemini_error(_, e: gemini.GeminiError):
     return JSONResponse({"detail": str(e)}, status_code=502)
 
 
-# ---- settings -----------------------------------------------------------------------------------
+# ---- settings & embedded UI route focus ---------------------------------------------------------
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "app": "demolab", "version": "0.8.0"}
+    return {"ok": True, "app": "demolab", "version": "0.9.0"}
+
+
+class UiStateIn(BaseModel):
+    route: str = "/"
+
+
+@app.get("/api/ui-state")
+def get_ui_state():
+    return dict(_UI_STATE)
+
+
+@app.post("/api/ui-state")
+def set_ui_state(b: UiStateIn):
+    r = (b.route or "/").strip()
+    if not r.startswith("/"):
+        r = "/" + r
+    _UI_STATE["route"] = r
+    _UI_STATE["updated_at"] = time.time()
+    return dict(_UI_STATE)
 
 
 @app.get("/api/gcp/adc-status")
@@ -744,6 +794,7 @@ class WebAuthIn(BaseModel):
     auth_wall_kind: str = ""
     login_url: str = ""
     screenshot_path: str = ""
+    screenshot_b64: str = ""
     clear_step_frames: bool = False
     confirm_override: bool = False
     notes: str = ""
@@ -772,6 +823,7 @@ def set_web_auth(pid: str, b: WebAuthIn):
         auth_wall_kind=b.auth_wall_kind,
         login_url=b.login_url,
         screenshot_path=b.screenshot_path,
+        screenshot_b64=b.screenshot_b64,
         clear_step_frames=b.clear_step_frames,
         confirm_override=b.confirm_override,
         notes=b.notes,
@@ -979,17 +1031,3 @@ def set_gdrive_state(b: GDriveStateIn):
         parent_override=b.parent_override,
     )
     return gdrive_store.get_status()
-
-
-# ---- Studio SPA ---------------------------------------------------------------------------------
-
-if (STATIC / "index.html").exists():
-    if (STATIC / "assets").exists():
-        app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
-
-    @app.get("/{path:path}", include_in_schema=False)
-    def spa(path: str):
-        f = (STATIC / path).resolve()
-        if path and f.is_file() and STATIC.resolve() in f.parents:
-            return FileResponse(f)
-        return FileResponse(STATIC / "index.html")

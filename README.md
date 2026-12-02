@@ -1,27 +1,27 @@
 # Voice Demo Lab
 
-Automate research-grounded, **1080p (`1920×1080`) and 4K (`3840×2160`)** narrated demo and overview videos from **slides** or **live websites** — orchestrated end-to-end as a plugin inside **Google Antigravity** (primary) and compatible with **Claude Code**, voiced in **your custom `gemini-3.8-flash-tts` voice** (replicated or prompt-designed) or any standard Gemini catalog voice across **Google AI Studio** and **Google Cloud Agent Platform**.
+Automate research-grounded, **1080p (`1920×1080`) and 4K (`3840×2160`)** narrated demo and overview videos from **slides** or **live websites** — orchestrated end-to-end as a self-contained embedded plugin inside **Google Antigravity** and **Claude Desktop App**, voiced in **your custom `gemini-3.8-flash-tts` voice** (replicated or prompt-designed) or any standard Gemini catalog voice across **Google AI Studio** and **Google Cloud Agent Platform**.
 
-> **Plugin-Only Architecture (`v0.8.0`)**: Voice Demo Lab runs strictly as an AI coding-environment plugin (MCP server + Antigravity Sidecar Studio panel + research subagent + skill) — with zero standalone CLI commands and zero external Playwright browser windows.
+> **Self-Contained Embedded Architecture (`v0.9.0`)**: Voice Demo Lab runs strictly inside your desktop AI environment — **Google Antigravity** (native Sidecar auxiliary pane + built-in `browser` subagent) and **Claude Desktop App** (SEP-1865 MCP App `ui://` view + built-in Chromium side-panel browser) — with zero standalone CLI commands, zero external Playwright windows, and zero external system browser tabs.
 
 ---
 
 ## Supported Demo Scenarios
 
-1. **Slides Created in Antigravity + Session Context + Instructions**
-   Build a Google Slides deck (or PDF/PPTX) during your Antigravity session, then ask Antigravity to turn it into a narrated video. `.pptx` and `.pdf` decks render natively in pure Python with zero LibreOffice or Keynote dependency at either **`1080p` (`1920×1080`)** or **`4K` (`3840×2160`)**, combining your slides, speaker notes, session context, and verified technical research into a cohesive script.
+1. **Slides Created in Session + Context + Instructions**
+   Build a Google Slides deck (or PDF/PPTX) during your Antigravity or Claude Desktop session, then ask the agent to turn it into a narrated video. `.pptx` and `.pdf` decks render natively in pure Python with zero LibreOffice or Keynote dependency at either **`1080p` (`1920×1080`)** or **`4K` (`3840×2160`)**, combining your slides, speaker notes, session context, and verified technical research into a cohesive script.
 2. **User-Provided Slides + Context + Directions**
-   Point Antigravity at an existing Google Slides URL/ID, `.pdf`, or `.pptx` deck along with your audience, tone, target runtime, and focus areas — rendered natively in pure Python with zero external office suite required at **`1080p`** or **`4K`**.
-3. **Live Website Walkthroughs in Antigravity's Built-In Browser**
-   Give Antigravity any live web app or cloud console URL (for example `https://console.cloud.google.com` or `http://localhost:3000`). Antigravity runs an **interactive login onboarding check** inside your Antigravity Browser pane first (pausing so you can sign in if needed), explores the live UI, captures crisp **1080p and HiDPI 4K-ready** `before` / `during` / `result` frames with spotlight callouts and smooth zooms, and renders the narrated video.
+   Point the agent at an existing Google Slides URL/ID, `.pdf`, or `.pptx` deck along with your audience, tone, target runtime, and focus areas — rendered natively in pure Python with zero external office suite required at **`1080p`** or **`4K`**.
+3. **Live Website Walkthroughs in the Built-In Browser**
+   Give the agent any live web app or cloud console URL (for example `https://console.cloud.google.com` or `http://localhost:3000`). Using Antigravity's built-in `browser` subagent or Claude Desktop's built-in side-panel browser, it runs an **interactive login onboarding check** first (pausing so you can sign in inside the Browser pane if needed), explores the live UI, captures crisp **1080p and HiDPI 4K-ready** `before` / `during` / `result` frames with spotlight callouts and smooth zooms, and renders the narrated video.
 4. **Hybrid (Slides + Live Website)**
    Blend supersampled title cards, architecture slides, and live browser walkthrough steps into a single **1080p or 4K MP4**.
 
 ---
 
-## Voice Demo Studio (Side Panel Walkthrough)
+## Voice Demo Studio (Embedded Panel Walkthrough)
 
-Voice Demo Studio opens directly in Google Antigravity's auxiliary side pane (`[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`) right beside your chat.
+Voice Demo Studio opens directly inside your desktop app right beside your chat — via Google Antigravity's native Sidecar (`[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`) or Claude Desktop App's MCP App view (`ui://voice-demo-lab/studio.html`).
 
 ### 1. Reality-Grounded Script Editor & Voice Preview
 Before drafting narration, `demo-researcher` verifies slide claims, product capabilities, recent launch blogs, release notes, and documentation — attaching verified citations right above and beside your script segments. Edit any line inline, adjust pacing (`0.70×`–`1.40×` with pitch preserved), preview individual segments in your voice, and approve when ready.
@@ -88,20 +88,13 @@ agy plugin uninstall custom-voice-demo-lab
 agy plugin install https://github.com/mlaslie/custom-voice-demo-lab
 ```
 
-### Claude Code
+### Claude Desktop App
 
-In a Claude Code session (terminal or Claude desktop **Code** tab):
+In **Claude Desktop** (**Code** or **Cowork** tab — Claude CLI is out of scope because Voice Demo Studio and live browser capture run inside embedded desktop panels):
 
 ```text
 /plugin marketplace add mlaslie/custom-voice-demo-lab
 /plugin install custom-voice-demo-lab@voice-demo-lab
-```
-
-Or from a terminal:
-
-```bash
-claude plugin marketplace add mlaslie/custom-voice-demo-lab
-claude plugin install custom-voice-demo-lab@voice-demo-lab
 ```
 
 ---
@@ -133,9 +126,9 @@ On first use, Antigravity surfaces the **Voice Demo Studio** pill in chat with a
 
 ## Privacy & Security
 
-- **100% Local Execution**: Runs locally on `127.0.0.1` protected by DNS-rebinding, `Origin`, and Antigravity `X-Sidecar-Token` verification.
+- **Locked-Down Ephemeral Loopback IPC**: The local FastAPI backend binds to an ephemeral `127.0.0.1` port (`~/.demolab/port`, `0600`) with no standalone web UI routes, requiring a `0600` per-session cryptographic token (`~/.demolab/ipc.token` via `X-Demolab-Token`) plus fail-closed `ANTIGRAVITY_SIDECAR_UI_TOKEN` verification on every Sidecar `GET` and `POST` request.
 - **Keychain-Only Secrets**: AI Studio API keys, Agent Platform Express API keys, Service Account JSON keys, and stateless `voicekey_` voice tokens are stored exclusively in your OS keychain (`demolab` service); tools and UI responses expose only non-secret labels, project IDs, and key hints.
-- **In-Browser Authentication**: Live website sessions stay inside your own Antigravity Browser pane — credentials and cookies are never read or stored by Voice Demo Lab.
+- **In-Browser Authentication**: Live website sessions stay inside your own built-in Browser pane (Antigravity Browser or Claude Desktop Browser) — credentials and cookies are never read or stored by Voice Demo Lab.
 
 ---
 
