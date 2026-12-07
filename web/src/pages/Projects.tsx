@@ -31,6 +31,7 @@ import {
   isAntigravitySidecarOnly,
   isMcpAppHost,
   sendToHostAgent,
+  subtitlesUrl,
   videoUrl,
   type GDriveStatus,
   type ProjectFilterStatus,
@@ -735,7 +736,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
         {filtered?.map((p) => {
           const scen = SCENARIO_BADGE[p.scenario || "slides"] ?? SCENARIO_BADGE.slides;
           const isSelected = selectedIds.has(p.id);
-          const allRenders = [...(p.renders_detail ?? [])].reverse();
+          const allRenders = p.renders_detail ?? [];
           const shownRenders =
             resFilter === "all"
               ? allRenders
@@ -845,6 +846,12 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                                 {formatDuration(r.seconds)}
                                 {sizeText ? ` · ${sizeText}` : ""}
                               </span>
+                              {r.qa_status === "passed" && (
+                                <Badge tone="green">QA Passed</Badge>
+                              )}
+                              {r.qa_status === "failed" && (
+                                <Badge tone="red">QA Failed</Badge>
+                              )}
                               {r.drive_url && (
                                 <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
                                   Synced to Drive
@@ -906,10 +913,21 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                         {isPlaying && (
                           <video
                             src={videoUrl(p.id, r.index)}
+                            crossOrigin="anonymous"
                             controls
                             autoPlay
                             className="aspect-video w-full rounded-lg bg-black"
-                          />
+                          >
+                            {r.subtitles_vtt && (
+                              <track
+                                kind="captions"
+                                src={subtitlesUrl(p.id, r.index, "vtt")}
+                                srcLang="en"
+                                label="English"
+                                default
+                              />
+                            )}
+                          </video>
                         )}
                       </div>
                     );

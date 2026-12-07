@@ -1,6 +1,7 @@
-import { ArrowDown, ArrowUp, BookOpenCheck, CheckCircle2, Circle, LayoutTemplate, MousePointerClick, PenLine, Plus, Presentation, Sparkles, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, BookOpenCheck, CheckCircle2, Circle, LayoutTemplate, MousePointerClick, PenLine, Plus, Presentation, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, frameUrl, hostAgentName, inAntigravitySidecar, newSegment, sendToAntigravity, slideUrl, speakSeconds, type Project, type Segment, type SegType } from "../../api";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { VoiceButton } from "../../components/hooks";
 import { Alert, Badge, Button, Empty, Field } from "../../components/ui";
 import type { TabProps } from "../Project";
@@ -11,13 +12,18 @@ const TYPE_META: Record<SegType, { label: string; tone: "blue" | "violet" | "amb
   step: { label: "AGY Web step", tone: "amber", icon: MousePointerClick },
 };
 
-const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+const fmt = (s: number) => {
+  const total = Math.max(0, Math.round(s));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+};
 
 export default function ScriptTab({ project: p, setProject, goto, speed }: TabProps) {
   const [segs, setSegs] = useState<Segment[]>(p.segments);
   const [err, setErr] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reloadingSlides, setReloadingSlides] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
   useEffect(() => setSegs(p.segments), [p.segments]);
 
   const guard = async (fn: () => Promise<Project>) => {
@@ -73,6 +79,22 @@ export default function ScriptTab({ project: p, setProject, goto, speed }: TabPr
   const total = segs.reduce((t, s) => t + speakSeconds(s.narration, speed) + speakSeconds(s.after_narration, speed) + (s.type === "card" && !s.narration ? 4 : 1.4), 0);
   const reviewed = segs.filter((s) => s.approved).length;
   const isSidecar = inAntigravitySidecar();
+  const hasSlideDecks = p.sources.some((src) => src.kind === "pptx" || src.kind === "pdf" || src.kind === "gslides");
+
+  const handleReloadDecks = async () => {
+    setReloadingSlides(true);
+    setErr("");
+    try {
+      const updated = await api.reloadDecks(p.id);
+      setProject(updated);
+      setNotice(`Reloaded ${updated.slides.length} slide${updated.slides.length === 1 ? "" : "s"} from source deck.`);
+      setTimeout(() => setNotice(""), 4000);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setReloadingSlides(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -81,6 +103,18 @@ export default function ScriptTab({ project: p, setProject, goto, speed }: TabPr
           <span className="font-semibold">{segs.length} segments</span>
           <span className="text-zinc-500"> · ~{fmt(total)} · {reviewed}/{segs.length} reviewed</span>
         </div>
+        {hasSlideDecks && (
+          <Button
+            size="sm"
+            variant="ghost"
+            busy={reloadingSlides}
+            icon={<RefreshCw className="size-3.5" aria-hidden="true" />}
+            onClick={handleReloadDecks}
+            title="Re-render attached slide deck(s) from disk"
+          >
+            Reload Slides
+          </Button>
+        )}
         {p.script_approved ? (
           <>
             <Badge tone="green"><CheckCircle2 className="size-3" />Approved</Badge>
@@ -120,10 +154,24 @@ export default function ScriptTab({ project: p, setProject, goto, speed }: TabPr
           onLocal={(b) => setSegs(segs.map((x) => (x.id === s.id ? { ...x, ...b } : x)))}
           onSave={(b) => patch(s.id, b)}
           onMove={(d) => move(i, d)}
-          onDelete={() => confirm("Delete this segment?") && putAll(segs.filter((x) => x.id !== s.id))}
+          onDelete={() => setDeleteTarget(s)}
           onInsert={(t) => insert(i, t)}
         />
       ))}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete segment"
+        body={`Delete "${deleteTarget?.title || deleteTarget?.type || "this segment"}" from the script?`}
+        confirmLabel="Delete Segment"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          const sid = deleteTarget.id;
+          setDeleteTarget(null);
+          void putAll(segs.filter((x) => x.id !== sid));
+        }}
+      />
     </div>
   );
 }

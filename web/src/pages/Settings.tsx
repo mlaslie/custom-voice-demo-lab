@@ -9,6 +9,7 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
   const [outputDir, setOutputDir] = useState("");
   const [defaultRes, setDefaultRes] = useState<"1080p" | "4k">("1080p");
   const [audience, setAudience] = useState("");
+  const [thankYouSub, setThankYouSub] = useState("Thanks for watching.");
   const [ttsModel, setTtsModel] = useState("");
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState<{ tone: "red" | "blue"; text: string } | null>(null);
@@ -19,6 +20,7 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
     setOutputDir(next.output_dir);
     setDefaultRes(next.default_resolution || "1080p");
     setAudience(next.audience);
+    setThankYouSub(next.thank_you_subtitle ?? "Thanks for watching.");
     setTtsModel(next.tts_model);
   };
 
@@ -61,6 +63,7 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
         output_dir: outputDir.trim() || s.output_dir,
         default_resolution: defaultRes,
         audience,
+        thank_you_subtitle: thankYouSub.trim() || "Thanks for watching.",
         tts_model: ttsModel.trim() || s.tts_model,
       });
 
@@ -160,6 +163,19 @@ export default function SettingsPage({ onChange }: { onChange: (s: Settings) => 
               className="input min-h-16"
               value={audience}
               onChange={(e) => setAudience(e.target.value)}
+            />
+          </Field>
+
+          <Field
+            label="Closing Thank-You slide subtitle"
+            hint="Shown on the auto-appended closing Thank you card when a script does not define its own ending card."
+          >
+            <input
+              name="thank_you_subtitle"
+              className="input"
+              value={thankYouSub}
+              onChange={(e) => setThankYouSub(e.target.value)}
+              placeholder="Thanks for watching."
             />
           </Field>
 

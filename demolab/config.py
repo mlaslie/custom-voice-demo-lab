@@ -33,7 +33,7 @@ SETTINGS = HOME / "settings.json"
 KEYRING_SERVICE = "demolab"
 PORT = int(os.environ.get("DEMOLAB_PORT", "0"))
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def ipc_token_file() -> pathlib.Path:
@@ -163,6 +163,7 @@ class Settings(BaseModel):
     output_dir: str = str(HOME / "renders")
     default_resolution: Literal["1080p", "4k"] = "1080p"
     audience: str = "slightly or not at all familiar with the product; full but high-level explanations"
+    thank_you_subtitle: str = "Thanks for watching."
     # Before voice profiles: one voice id and the "gemini_api_key" secret. Migrated on load.
     voice_id: str = Field(default="", exclude=True)
     voice_style: str = Field(default="", exclude=True)
@@ -207,13 +208,16 @@ def _migrate(s: Settings) -> bool:
 def save(s: Settings) -> Settings:
     with _lock:
         HOME.mkdir(parents=True, exist_ok=True)
-        SETTINGS.write_text(s.model_dump_json(indent=2))
+        tmp = SETTINGS.with_suffix(".json.tmp")
+        tmp.write_text(s.model_dump_json(indent=2))
+        tmp.replace(SETTINGS)
     return s
 
 
 def update(**changes) -> Settings:
-    s = load().model_copy(update={k: v for k, v in changes.items() if v is not None})
-    return save(s)
+    with _lock:
+        s = load().model_copy(update={k: v for k, v in changes.items() if v is not None})
+        return save(s)
 
 
 # ---- secrets ------------------------------------------------------------------------------------
@@ -626,9 +630,10 @@ def resolve_voice_token(prof: VoiceProfile) -> str:
 
 
 def mutate(fn) -> Settings:
-    s = load()
-    fn(s)
-    return save(s)
+    with _lock:
+        s = load()
+        fn(s)
+        return save(s)
 
 
 def resolve(profile_id: str = "") -> Voice:
@@ -663,15 +668,20 @@ def setup_needed() -> bool:
 
 
 def _file_secrets() -> dict:
-    f = HOME / "secrets.json"
-    return json.loads(f.read_text()) if f.exists() else {}
+    with _lock:
+        f = HOME / "secrets.json"
+        return json.loads(f.read_text()) if f.exists() else {}
 
 
 def _write_file_secrets(d: dict) -> None:
-    HOME.mkdir(parents=True, exist_ok=True)
-    f = HOME / "secrets.json"
-    f.write_text(json.dumps(d))
-    f.chmod(0o600)
+    with _lock:
+        HOME.mkdir(parents=True, exist_ok=True)
+        f = HOME / "secrets.json"
+        tmp = HOME / "secrets.json.tmp"
+        tmp.write_text(json.dumps(d))
+        tmp.chmod(0o600)
+        tmp.replace(f)
+        f.chmod(0o600)
 
 
 def public_settings() -> dict:

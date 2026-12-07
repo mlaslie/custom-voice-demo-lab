@@ -15,7 +15,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from . import agy_browser, audio_input, config, gdrive_store, gemini, jobs, pipeline, script, sources, store
+from . import __version__, agy_browser, audio_input, config, gdrive_store, gemini, jobs, pipeline, qa, script, sources, store
 from .models import Project, ProjectResolution, ResearchItem, Resolution, Scenario, Segment, WebAuth, WebAuthStatus
 
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
@@ -30,7 +30,7 @@ CORS_HEADERS = {
     "Access-Control-Allow-Private-Network": "true",
 }
 
-app = FastAPI(title="Voice Demo Lab", version="0.9.5")
+app = FastAPI(title="Voice Demo Lab", version=__version__)
 
 
 @app.middleware("http")
@@ -140,6 +140,7 @@ class SettingsIn(BaseModel):
     output_dir: str | None = None
     default_resolution: Resolution | None = None
     audience: str | None = None
+    thank_you_subtitle: str | None = None
 
 
 @app.put("/api/settings")
@@ -642,6 +643,12 @@ def list_projects(status: ProjectFilterStatus = "all"):
                     "drive_url": r.drive_url,
                     "drive_folder": r.drive_folder,
                     "drive_uploaded_at": r.drive_uploaded_at,
+                    "qa_status": r.qa_status,
+                    "qa_summary": r.qa_summary,
+                    "qa_issues": r.qa_issues,
+                    "qa_contact_sheets": r.qa_contact_sheets,
+                    "subtitles_vtt": r.subtitles_vtt,
+                    "subtitles_srt": r.subtitles_srt,
                     "size_bytes": _render_size(r.file),
                 }
                 for idx, r in enumerate(p.renders)
@@ -770,10 +777,22 @@ def add_deck(pid: str, b: DeckIn):
     return store.save(p)
 
 
+@app.post("/api/projects/{pid}/decks/reload")
+def reload_decks(pid: str):
+    p = store.get(pid)
+    sources.reload_decks(p)
+    return store.save(p)
+
+
 @app.get("/api/projects/{pid}/slides/{n}")
 def slide_image(pid: str, n: int):
     p = store.get(pid)
-    return FileResponse(store.pdir(pid) / "slides" / p.slides[n], media_type="image/png")
+    if n < 0 or n >= len(p.slides):
+        raise KeyError(f"slide {n}")
+    f = store.pdir(pid) / "slides" / p.slides[n]
+    if not f.is_file():
+        raise KeyError(f"slide {n}")
+    return FileResponse(f, media_type="image/png")
 
 
 # ---- grounded research --------------------------------------------------------------------------
@@ -827,10 +846,27 @@ def put_segments(pid: str, segs: list[dict] = Body(...)):
 @app.patch("/api/projects/{pid}/segments/{sid}")
 def patch_segment(pid: str, sid: str, changes: dict = Body(...)):
     def apply(p: Project):
-        i = [s.id for s in p.segments].index(sid)
+        try:
+            i = [s.id for s in p.segments].index(sid)
+        except ValueError as exc:
+            raise KeyError(sid) from exc
         cur = p.segments[i].model_dump()
         cur.update({k: v for k, v in changes.items() if k != "id"})
-        p.segments[i] = Segment.model_validate(cur)
+        updated = Segment.model_validate(cur)
+        if updated.type == "slide":
+            if updated.slide is None or not 0 <= updated.slide < len(p.slides):
+                raise ValueError(
+                    f"Slide index must be 0 to {len(p.slides) - 1}"
+                    if p.slides
+                    else "This project has no slides yet."
+                )
+        else:
+            updated.slide = None
+        if "type" in changes and updated.type == "step" and not p.base_url.strip():
+            raise ValueError("Web steps need the project's base_url (the app to record).")
+        if updated.type != "step":
+            updated.actions = []
+        p.segments[i] = updated
         if set(changes) - {"approved"}:
             p.segments[i].approved = bool(changes.get("approved", False))
             p.script_approved = False
@@ -946,6 +982,16 @@ def add_step_frames(pid: str, sid: str, b: StepFramesIn):
     return agy_browser.record_step_frames(pid, sid, b.frames, append=b.append)
 
 
+@app.patch("/api/projects/{pid}/segments/{sid}/frames/{fid}")
+def patch_step_frame(pid: str, sid: str, fid: str, changes: dict = Body(...)):
+    return agy_browser.update_step_frame(pid, sid, fid, changes)
+
+
+@app.delete("/api/projects/{pid}/segments/{sid}/frames/{fid}")
+def remove_step_frame(pid: str, sid: str, fid: str):
+    return agy_browser.delete_step_frame(pid, sid, fid)
+
+
 @app.get("/api/projects/{pid}/frames/{name}")
 def step_frame_image(pid: str, name: str):
     safe = pathlib.Path(name).name
@@ -995,14 +1041,48 @@ def job(jid: str):
     return jobs.get(jid).public()
 
 
+def _get_render(p: Project, i: int):
+    if i < 0 or i >= len(p.renders):
+        raise KeyError(f"render {i}")
+    return p.renders[i]
+
+
 @app.get("/api/projects/{pid}/renders/{i}/video")
 def render_video(pid: str, i: int, download: bool = False):
-    f = pathlib.Path(store.get(pid).renders[i].file)
+    f = pathlib.Path(_get_render(store.get(pid), i).file)
     if not f.exists():
         raise KeyError(str(f))
     if download:
         return FileResponse(f, media_type="video/mp4", filename=f.name)
     return FileResponse(f, media_type="video/mp4")
+
+
+@app.get("/api/projects/{pid}/renders/{i}/subtitles")
+def render_subtitles(pid: str, i: int, fmt: Literal["vtt", "srt"] = "vtt", download: bool = False):
+    r = _get_render(store.get(pid), i)
+    raw_path = r.subtitles_srt if fmt == "srt" else r.subtitles_vtt
+    if not raw_path:
+        cand = pathlib.Path(r.file).with_suffix(f".{fmt}")
+        raw_path = str(cand) if cand.is_file() else ""
+    f = pathlib.Path(raw_path) if raw_path else pathlib.Path()
+    if not raw_path or not f.is_file():
+        raise KeyError(f"subtitles.{fmt}")
+    media = "application/x-subrip; charset=utf-8" if fmt == "srt" else "text/vtt; charset=utf-8"
+    if download:
+        return FileResponse(f, media_type=media, filename=f.name)
+    return FileResponse(f, media_type=media)
+
+
+@app.get("/api/projects/{pid}/renders/{i}/qa/sheets/{sheet_idx}")
+def render_qa_sheet(pid: str, i: int, sheet_idx: int):
+    r = _get_render(store.get(pid), i)
+    if sheet_idx < 0 or sheet_idx >= len(r.qa_contact_sheets):
+        raise KeyError(f"qa_sheet {sheet_idx}")
+    proj_dir = store.pdir(pid).resolve()
+    sheet_path = pathlib.Path(r.qa_contact_sheets[sheet_idx]).resolve()
+    if proj_dir not in sheet_path.parents or not sheet_path.is_file():
+        raise KeyError(f"qa_sheet {sheet_idx}")
+    return FileResponse(sheet_path, media_type="image/png")
 
 
 class DownloadIn(BaseModel):
@@ -1013,7 +1093,7 @@ class DownloadIn(BaseModel):
 
 @app.post("/api/projects/{pid}/renders/{i}/download")
 def download_render_local(pid: str, i: int, b: DownloadIn = Body(default=DownloadIn())):
-    src = pathlib.Path(store.get(pid).renders[i].file)
+    src = pathlib.Path(_get_render(store.get(pid), i).file)
     if not src.exists():
         raise KeyError(str(src))
 
@@ -1052,6 +1132,9 @@ class RenderPatch(BaseModel):
     drive_file_id: str | None = None
     drive_url: str | None = None
     drive_folder: str | None = None
+    qa_status: Literal["pending", "passed", "failed"] | None = None
+    qa_summary: str | None = None
+    qa_issues: list[str] | None = None
 
 
 @app.patch("/api/projects/{pid}/renders/{i}")
@@ -1065,13 +1148,31 @@ def patch_render(pid: str, i: int, b: RenderPatch):
             setattr(r, k, v)
         if changes.get("drive_url") or changes.get("drive_file_id"):
             r.drive_uploaded_at = time.time()
+        if changes.get("qa_status") or changes.get("qa_summary"):
+            r.qa_reviewed_at = time.time()
 
     return store.mutate(pid, apply)
 
 
+class RenderQARecordIn(BaseModel):
+    status: Literal["passed", "failed", "pending"]
+    summary: str = ""
+    issues: list[str] | None = None
+
+
+@app.post("/api/projects/{pid}/renders/{i}/qa/inspect")
+def inspect_render_qa_endpoint(pid: str, i: int):
+    return qa.inspect_render(pid, render_index=i, extract_frames=True)
+
+
+@app.post("/api/projects/{pid}/renders/{i}/qa/record")
+def record_render_qa_endpoint(pid: str, i: int, b: RenderQARecordIn):
+    return qa.record_qa_result(pid, status=b.status, summary=b.summary, issues=b.issues, render_index=i)
+
+
 @app.post("/api/projects/{pid}/renders/{i}/reveal")
 def reveal(pid: str, i: int, downloaded: bool = False):
-    render_file = pathlib.Path(store.get(pid).renders[i].file)
+    render_file = pathlib.Path(_get_render(store.get(pid), i).file)
     recent_dl = _RECENT_DOWNLOADS.get((pid, i))
     dl_candidate = recent_dl if (recent_dl and recent_dl.exists()) else (pathlib.Path.home() / "Downloads" / render_file.name)
     f = str(dl_candidate if downloaded and dl_candidate.exists() else render_file)

@@ -7,13 +7,33 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import urllib.request
+
+
+def _find_gdrive_cli() -> str:
+    found = shutil.which("gdrive")
+    if found:
+        return found
+    home = pathlib.Path.home()
+    candidates = [
+        home / ".gemini" / "antigravity" / "bin" / "gdrive",
+        home / ".gemini" / "config" / "plugins" / "gdrive" / "skills" / "gdrive" / "scripts" / "gdrive",
+    ]
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    return "gdrive"
+
+
+_GDRIVE_CLI = _find_gdrive_cli()
 
 
 def list_subfolders(parent_id: str) -> list[dict]:
     res = subprocess.run(
-        ["gdrive", "readonly", "search", "--parent-id", parent_id, "--type", "folder", "--max", "200", "--json"],
+        [_GDRIVE_CLI, "readonly", "search", "--parent-id", parent_id, "--type", "folder", "--max", "200", "--json"],
         capture_output=True,
         text=True,
         timeout=20,
@@ -30,10 +50,23 @@ def list_subfolders(parent_id: str) -> list[dict]:
                     "id": f["id"],
                     "name": f["name"],
                     "parent_id": "root" if parent_id == "root" else parent_id,
-                    "shared": False,
+                    "shared": bool(f.get("shared", False)),
                 }
             )
     return out
+
+
+def _resolve_server_url(home: pathlib.Path) -> str:
+    port_file = home / "port"
+    if port_file.is_file():
+        port = port_file.read_text().strip()
+        if port:
+            return f"http://127.0.0.1:{port}"
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(repo_root))
+    from demolab import client  # noqa: E402
+
+    return client.ensure_server()
 
 
 def main() -> None:
@@ -57,7 +90,7 @@ def main() -> None:
         frontier = next_frontier
 
     home = pathlib.Path(os.environ.get("DEMOLAB_HOME", pathlib.Path.home() / ".demolab"))
-    port = (home / "port").read_text().strip()
+    base_url = _resolve_server_url(home)
     ipc_tok = os.environ.get("DEMOLAB_IPC_TOKEN", "").strip()
     if not ipc_tok and (home / "ipc.token").is_file():
         ipc_tok = (home / "ipc.token").read_text().strip()
@@ -72,7 +105,7 @@ def main() -> None:
     if ipc_tok:
         headers["X-Demolab-Token"] = ipc_tok
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/gdrive/state",
+        f"{base_url}/api/gdrive/state",
         data=payload,
         headers=headers,
         method="POST",

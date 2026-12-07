@@ -160,7 +160,10 @@ def save_state(
 
     cur.updated_at = time.time()
     config.HOME.mkdir(parents=True, exist_ok=True)
-    _state_file().write_text(cur.model_dump_json(indent=2))
+    sf = _state_file()
+    tmp = sf.with_suffix(".json.tmp")
+    tmp.write_text(cur.model_dump_json(indent=2))
+    tmp.replace(sf)
     return cur
 
 

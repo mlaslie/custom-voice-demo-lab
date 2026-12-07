@@ -24,6 +24,13 @@ const DEMOLAB_HOME = process.env.DEMOLAB_HOME || join(homedir(), '.demolab');
 const PORT_FILE = join(DEMOLAB_HOME, 'port');
 const IPC_TOKEN_FILE = join(DEMOLAB_HOME, 'ipc.token');
 
+let PLUGIN_VERSION = '';
+try {
+  PLUGIN_VERSION = String(JSON.parse(readFileSync(join(PLUGIN_ROOT, 'plugin.json'), 'utf-8'))?.version || '').trim();
+} catch {
+  PLUGIN_VERSION = '';
+}
+
 const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
@@ -128,7 +135,12 @@ function probeHealth(port) {
         res.on('data', (c) => { raw += c; });
         res.on('end', () => {
           try {
-            resolve(res.statusCode === 200 && JSON.parse(raw)?.app === 'demolab');
+            const parsed = JSON.parse(raw);
+            resolve(
+              res.statusCode === 200 &&
+                parsed?.app === 'demolab' &&
+                (!PLUGIN_VERSION || parsed?.version === PLUGIN_VERSION)
+            );
           } catch {
             resolve(false);
           }

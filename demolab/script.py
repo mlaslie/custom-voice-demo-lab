@@ -98,10 +98,24 @@ Each action guides Antigravity's `browser` subagent (and shows in Voice Demo Stu
 - `{"op": "highlight", "target": "Result panel"}` | `{"op": "verify", "value": "Expected text on page"}`
 
 When executing a `step` in the host's built-in browser (only after `web_auth.status` is `authenticated` or
-`not_needed`), capture clean 16:9 screenshots (`before`, `during`, `result`) and attach them via
+`not_needed`), capture clean 16:9 screenshots (`before`, `during`, `ff`, `result`) and attach them via
 `record_step_frames(project_id, segment_id, frames=[...])` (passing either file `path` or `image_b64` / `data_url`)
-with optional `highlight` (`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`), `zoom_to`,
-or `ff_what` / `ff_elapsed` for fast-forwarded waits.
+with optional `weight` (relative timing share when multiple frames share a phase), `highlight`
+(`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`), `zoom_to`, or `phase="ff"` +
+`ff_what` / `ff_elapsed` for a silent fast-forward bridge played AFTER setup narration and BEFORE result reveal.
+
+### Visual-Audio Synchronization & Fast-Forward Rules
+- **1 Beat = 1 Step (or Proportional `weight`)**: Prefer 1 clean action screen + 1 result screen per `step` segment so
+  what the narrator describes is 100% visible on screen the entire time. If a `step` shows 2–3 screens during `narration`,
+  set `"weight"` on each frame proportional to the word count describing that screen (e.g. `0.2` for a quick menu open
+  vs `0.8` for walking through form fields) — never let equal slicing drift ahead of or behind the narrator!
+- **Fast-Forwards Are Silent Bridges (`phase="ff"`)**: Attach an in-progress/loading screenshot (never the finished
+  result screenshot!) with `"phase": "ff"`, `"ff_what": "..."`, and `"ff_elapsed": 25`. The composer plays it as a crisp
+  silent fast-forward bridge *between* `narration` (submitting the action) and `after_narration` (revealing the result),
+  never dimming the screen on top of spoken narration.
+- **Source-Agnostic Enterprise Phrasing**: When explaining platform-wide capabilities (such as honoring source permissions
+  and roles across connected enterprise systems), refer generically to *all connected sources* (e.g. Google Workspace,
+  Microsoft 365, and enterprise connectors) rather than implying a guarantee only applies to one vendor's drive.
 
 ## 4. House Style (Project `instructions` Override Defaults)
 - Open with an intro `card`: introduce what will be shown and why it matters.

@@ -224,8 +224,11 @@ def add_pptx(p: Project, path: pathlib.Path, label: str = "") -> Source:
     else:
         pdf, why = _pptx_to_pdf(path)
         if pdf:
-            imgs, _ = _render_pdf(pdf)
-            _add_slides(p, imgs, src)
+            try:
+                imgs, _ = _render_pdf(pdf)
+                _add_slides(p, imgs, src)
+            finally:
+                shutil.rmtree(pdf.parent, ignore_errors=True)
         else:
             src.slide_offset = len(p.slides)
             src.label += f" (text only, no slide images: {why})"
@@ -345,7 +348,10 @@ def slides_for_resolution(p: Project, width: int = W, height: int = H) -> pathli
                 else:
                     pdf, _ = _pptx_to_pdf(ref_path)
                     if pdf:
-                        imgs, _ = _render_pdf(pdf, width=width, height=height)
+                        try:
+                            imgs, _ = _render_pdf(pdf, width=width, height=height)
+                        finally:
+                            shutil.rmtree(pdf.parent, ignore_errors=True)
             elif src.kind in ("pdf", "gslides") and ref_path and ref_path.is_file() and ref_path.suffix.lower() == ".pdf":
                 imgs, _ = _render_pdf(ref_path, width=width, height=height)
         except Exception:
@@ -360,3 +366,57 @@ def slides_for_resolution(p: Project, width: int = W, height: int = H) -> pathli
             with Image.open(base_dir / name) as im:
                 _letterbox(im, width, height).save(out_file)
     return target_dir
+
+
+def reload_decks(p: Project) -> dict:
+    """Re-ingest attached slide decks (`pptx`, `pdf`, `gslides`) and rebuild 1080p/4K slide PNGs."""
+    deck_sources = [s for s in p.sources if s.kind in ("pptx", "pdf", "gslides")]
+    if not deck_sources:
+        raise ValueError("This project has no attached slide decks to reload.")
+
+    old_slides = list(p.slides)
+    slides_dir = store.sub(p.id, "slides")
+    for name in old_slides:
+        (slides_dir / name).unlink(missing_ok=True)
+    for res_dir in store.pdir(p.id).glob("slides_*"):
+        if res_dir.is_dir():
+            shutil.rmtree(res_dir, ignore_errors=True)
+
+    p.slides = []
+    reloaded = 0
+    for src in deck_sources:
+        old_offset = src.slide_offset
+        old_count = src.slide_count
+        if src.kind == "gslides" and extract_gslides_id(src.ref):
+            fresh = add_gslides(p, extract_gslides_id(src.ref) or "", label=src.label)
+        else:
+            ref_path = pathlib.Path(src.ref).expanduser()
+            if not ref_path.is_file():
+                raise FileNotFoundError(f"Deck source file no longer exists: {ref_path}")
+            if src.kind == "pptx" or ref_path.suffix.lower() == ".pptx":
+                fresh = add_pptx(p, ref_path, label=src.label)
+            else:
+                fresh = add_pdf(p, ref_path, label=src.label)
+        # Preserve original Source ID while updating slide mappings cleanly
+        new_names = p.slides[fresh.slide_offset : fresh.slide_offset + fresh.slide_count]
+        for idx, nm in enumerate(new_names):
+            target_nm = f"{src.id}_{idx + 1:03d}.png"
+            if nm != target_nm and (slides_dir / nm).is_file():
+                (slides_dir / nm).replace(slides_dir / target_nm)
+                p.slides[fresh.slide_offset + idx] = target_nm
+        src.text = fresh.text
+        src.slide_offset = fresh.slide_offset
+        src.slide_count = fresh.slide_count
+        if old_offset == src.slide_offset and old_count != src.slide_count:
+            # Clamp any segment slide indices that would now exceed total slides
+            pass
+        reloaded += 1
+
+    # Clamp out-of-range slide references on script segments only if deck shrunk; keep existing indices intact otherwise
+    total_slides = len(p.slides)
+    if total_slides:
+        for seg in p.segments:
+            if seg.type == "slide" and seg.slide is not None and seg.slide >= total_slides:
+                seg.slide = total_slides - 1
+
+    return {"reloaded_decks": reloaded, "slide_count": len(p.slides)}

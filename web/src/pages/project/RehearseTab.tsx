@@ -10,6 +10,7 @@ import {
   LogIn,
   Maximize2,
   MousePointerClick,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -34,13 +35,15 @@ import {
   webAuthAccountLabel,
   type Action,
   type ActionOp,
+  type HighlightBox,
   type Project,
   type Segment,
+  type StepFrame,
   type SwitchPlan,
   type WebAuthStatus,
 } from "../../api";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { Alert, Badge, Button, Empty } from "../../components/ui";
+import { Alert, Badge, Button, Empty, Field } from "../../components/ui";
 import type { TabProps } from "../Project";
 
 const OPS: { op: ActionOp; label: string; needs: ("selector" | "value" | "seconds")[]; valueHint?: string }[] = [
@@ -110,6 +113,7 @@ export default function RehearseTab({ project: p, setProject, goto }: TabProps) 
   const [err, setErr] = useState("");
   const [sent, setSent] = useState("");
   const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
+  const [editingFrame, setEditingFrame] = useState<{ segId: string; stepTitle: string; frame: StepFrame } | null>(null);
   const lightboxRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
@@ -188,6 +192,7 @@ export default function RehearseTab({ project: p, setProject, goto }: TabProps) 
               pid={p.id}
               onSaved={setProject}
               onPreviewImage={(src, caption) => setLightbox({ src, caption })}
+              onEditFrame={(frame) => setEditingFrame({ segId: s.id, stepTitle: s.title || `Step ${n + 1}`, frame })}
             />
           ))}
           <div className="flex justify-end">
@@ -227,6 +232,18 @@ export default function RehearseTab({ project: p, setProject, goto }: TabProps) 
           </div>
         )}
       </dialog>
+
+      <EditFrameModal
+        pid={p.id}
+        target={editingFrame}
+        onClose={() => setEditingFrame(null)}
+        onSaved={(updated) => {
+          setProject(updated);
+          setEditingFrame(null);
+          notifySent("Frame updated.");
+        }}
+        onError={setErr}
+      />
     </div>
   );
 }
@@ -777,12 +794,14 @@ function StepActions({
   pid,
   onSaved,
   onPreviewImage,
+  onEditFrame,
 }: {
   n: number;
   s: Segment;
   pid: string;
   onSaved: (p: Project) => void;
   onPreviewImage: (src: string, caption: string) => void;
+  onEditFrame: (frame: StepFrame) => void;
 }) {
   const [acts, setActs] = useState<Action[]>(s.actions);
   const [dirty, setDirty] = useState(false);
@@ -939,28 +958,277 @@ function StepActions({
             {frames.map((f) => {
               const src = frameUrl(pid, f.file);
               const caption = f.caption || f.ff_what || `${s.title || `Step ${n + 1}`} (${f.phase})`;
+              const tone = f.phase === "result" ? "green" : f.phase === "ff" ? "amber" : "blue";
+              const weightVal = typeof f.weight === "number" ? f.weight : 1.0;
               return (
-                <button
+                <div
                   key={f.id}
-                  type="button"
-                  onClick={() => onPreviewImage(src, caption)}
-                  className="group block overflow-hidden rounded-xl border border-zinc-200 text-left dark:border-zinc-800"
+                  className="group relative overflow-hidden rounded-xl border border-zinc-200 dark:border-zinc-800"
                 >
-                  <img
-                    src={src}
-                    alt={f.caption || f.phase}
-                    className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => onPreviewImage(src, caption)}
+                    className="block w-full text-left"
+                  >
+                    <img
+                      src={src}
+                      alt={f.caption || f.phase}
+                      className="aspect-video w-full object-cover transition group-hover:scale-[1.02]"
+                    />
+                  </button>
                   <div className="flex items-center justify-between gap-1 bg-zinc-50 px-2.5 py-1 text-xs dark:bg-zinc-900">
-                    <Badge tone={f.phase === "result" ? "green" : "blue"}>{f.phase}</Badge>
-                    <span className="truncate text-zinc-500">{f.caption || f.ff_what || f.file}</span>
+                    <div className="flex min-w-0 items-center gap-1">
+                      <Badge tone={tone}>{f.phase}</Badge>
+                      {Math.abs(weightVal - 1.0) >= 0.05 && (
+                        <span className="rounded bg-zinc-200 px-1 py-0.2 text-[10px] font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                          {weightVal.toFixed(1)}×
+                        </span>
+                      )}
+                      <span className="truncate text-zinc-500">{f.caption || f.ff_what || f.file}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onEditFrame(f)}
+                      title="Edit frame phase, weight, or spotlight highlight"
+                      aria-label={`Edit frame ${f.caption || f.phase}`}
+                      className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                    >
+                      <Pencil className="size-3" aria-hidden="true" />
+                    </button>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+function EditFrameModal({
+  pid,
+  target,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  pid: string;
+  target: { segId: string; stepTitle: string; frame: StepFrame } | null;
+  onClose: () => void;
+  onSaved: (p: Project) => void;
+  onError: (msg: string) => void;
+}) {
+  const dlgRef = useRef<HTMLDialogElement | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const [phase, setPhase] = useState<StepFrame["phase"]>("during");
+  const [weight, setWeight] = useState<number>(1.0);
+  const [caption, setCaption] = useState("");
+  const [ffWhat, setFfWhat] = useState("");
+  const [ffElapsed, setFfElapsed] = useState<number>(20);
+  const [hl, setHl] = useState<HighlightBox | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const dlg = dlgRef.current;
+    if (!dlg) return;
+    if (target) {
+      setPhase(target.frame.phase);
+      setWeight(typeof target.frame.weight === "number" ? target.frame.weight : 1.0);
+      setCaption(target.frame.caption || "");
+      setFfWhat(target.frame.ff_what || "");
+      setFfElapsed(target.frame.ff_elapsed || 20);
+      setHl(target.frame.highlight ? { ...target.frame.highlight } : null);
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [target]);
+
+  const toNorm = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    return { x, y };
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!target) return;
+    setBusy(true);
+    try {
+      const updated = await api.patchStepFrame(pid, target.segId, target.frame.id, {
+        phase,
+        weight: Math.max(0.1, Number(weight) || 1.0),
+        caption: caption.trim(),
+        ff_what: phase === "ff" ? ffWhat.trim() : ffWhat.trim(),
+        ff_elapsed: phase === "ff" ? Math.max(0, Number(ffElapsed) || 0) : Number(ffElapsed) || 0,
+        highlight: hl,
+      });
+      onSaved(updated);
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!target) return;
+    setBusy(true);
+    try {
+      const updated = await api.deleteStepFrame(pid, target.segId, target.frame.id);
+      onSaved(updated);
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dlgRef}
+      aria-label="Edit step frame"
+      onClose={onClose}
+      onClick={(e) => {
+        if (!busy && e.target === dlgRef.current) onClose();
+      }}
+      className="m-auto w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-2xl backdrop:bg-black/60 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+    >
+      {target && (
+        <form onSubmit={handleSave} className="space-y-4 p-5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Edit Step Frame · {target.stepTitle}</h2>
+              <p className="text-xs text-zinc-500">Drag across the preview below to set or adjust a spotlight callout box.</p>
+            </div>
+            <button type="button" onClick={onClose} className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+              <X className="size-4" />
+            </button>
+          </div>
+
+          <div
+            ref={canvasRef}
+            onPointerDown={(e) => {
+              const pt = toNorm(e);
+              if (!pt) return;
+              dragStartRef.current = pt;
+              setHl({ x: pt.x, y: pt.y, w: 0.04, h: 0.04, label: hl?.label || caption || "" });
+            }}
+            onPointerMove={(e) => {
+              if (!dragStartRef.current) return;
+              const pt = toNorm(e);
+              if (!pt) return;
+              const x = Math.min(dragStartRef.current.x, pt.x);
+              const y = Math.min(dragStartRef.current.y, pt.y);
+              const w = Math.max(0.03, Math.abs(pt.x - dragStartRef.current.x));
+              const h = Math.max(0.03, Math.abs(pt.y - dragStartRef.current.y));
+              setHl((prev) => ({ x: Number(x.toFixed(3)), y: Number(y.toFixed(3)), w: Number(w.toFixed(3)), h: Number(h.toFixed(3)), label: prev?.label || "" }));
+            }}
+            onPointerUp={() => {
+              dragStartRef.current = null;
+            }}
+            className="relative cursor-crosshair select-none overflow-hidden rounded-xl border border-zinc-200 bg-black dark:border-zinc-700"
+          >
+            <img
+              src={frameUrl(pid, target.frame.file)}
+              alt={target.frame.caption || target.frame.phase}
+              draggable={false}
+              className="aspect-video w-full object-contain"
+            />
+            {hl && (
+              <div
+                style={{
+                  left: `${hl.x * 100}%`,
+                  top: `${hl.y * 100}%`,
+                  width: `${hl.w * 100}%`,
+                  height: `${hl.h * 100}%`,
+                }}
+                className="pointer-events-none absolute rounded-md border-2 border-brand-500 bg-brand-500/15 ring-2 ring-amber-400/70"
+              >
+                {hl.label && (
+                  <span className="absolute -top-5 left-0 truncate rounded bg-brand-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    {hl.label}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Phase">
+              <select className="input text-xs" value={phase} onChange={(e) => setPhase(e.target.value as StepFrame["phase"])}>
+                <option value="before">before (narration)</option>
+                <option value="during">during (narration)</option>
+                <option value="ff">ff (silent fast-forward)</option>
+                <option value="result">result (after narration)</option>
+              </select>
+            </Field>
+            <Field label={`Timing weight (${weight.toFixed(1)}×)`}>
+              <input
+                type="range"
+                min={0.1}
+                max={3.0}
+                step={0.1}
+                value={weight}
+                onChange={(e) => setWeight(Number(e.target.value))}
+                className="mt-2 w-full"
+              />
+            </Field>
+            <Field label="Caption">
+              <input className="input text-xs" value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Visible screen description" />
+            </Field>
+          </div>
+
+          {phase === "ff" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Fast-forward banner label">
+                <input className="input text-xs" value={ffWhat} onChange={(e) => setFfWhat(e.target.value)} placeholder="Running evaluation suite…" />
+              </Field>
+              <Field label="Simulated elapsed seconds">
+                <input type="number" min={0} className="input text-xs" value={ffElapsed} onChange={(e) => setFfElapsed(Number(e.target.value))} />
+              </Field>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <Field label="Spotlight callout label (optional)">
+                <input
+                  className="input text-xs"
+                  value={hl?.label || ""}
+                  disabled={!hl}
+                  onChange={(e) => hl && setHl({ ...hl, label: e.target.value })}
+                  placeholder={hl ? "e.g. Deploy endpoint button" : "Drag on preview to draw spotlight"}
+                />
+              </Field>
+            </div>
+            {hl && (
+              <Button type="button" size="sm" variant="ghost" className="mt-4" onClick={() => setHl(null)}>
+                Clear Spotlight
+              </Button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+            <Button type="button" size="sm" variant="danger" busy={busy} icon={<Trash2 className="size-3.5" />} onClick={handleDelete}>
+              Delete Frame
+            </Button>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" variant="primary" busy={busy}>
+                Save Frame
+              </Button>
+            </div>
+          </div>
+        </form>
+      )}
+    </dialog>
   );
 }

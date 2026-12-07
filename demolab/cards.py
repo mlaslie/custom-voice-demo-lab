@@ -200,11 +200,12 @@ def is_thank_you_segment(seg) -> bool:
     return bool(_THANK_YOU_RE.search(title) or _THANK_YOU_RE.search(kicker))
 
 
-def thank_you_card(project_name: str = "") -> dict:
+def thank_you_card(project_name: str = "", sub: str = "Thanks for watching.") -> dict:
     """Default Google-styled closing Thank You card appended whenever a script doesn't end with one."""
+    clean_sub = (sub or "").strip() or "Thanks for watching."
     return {
         "title": "Thank you",
         "kicker": (project_name or "").strip()[:64],
-        "sub": "Thanks for watching.",
+        "sub": clean_sub,
         "bullets": [],
     }

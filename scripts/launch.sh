@@ -15,7 +15,7 @@ fi
 command -v uv >/dev/null 2>&1 || { echo "Voice Demo Lab plugin needs uv (https://docs.astral.sh/uv/)." >&2; exit 1; }
 mkdir -p "$HOME_DIR"
 STAMP_FILE="$UV_PROJECT_ENVIRONMENT/.demolab-sync-stamp"
-LOCK_SIG="$(cksum "$ROOT/pyproject.toml" "$ROOT/uv.lock" 2>/dev/null | tr '\n' ';')"
+LOCK_SIG="$(printf '%s;' "$ROOT"; cksum "$ROOT/pyproject.toml" "$ROOT/uv.lock" "$ROOT/demolab/__init__.py" 2>/dev/null | tr '\n' ';')"
 if [ ! -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE" 2>/dev/null)" != "$LOCK_SIG" ]; then
   uv sync --project "$ROOT" --frozen --no-dev --quiet >&2
   printf "%s" "$LOCK_SIG" > "$STAMP_FILE" 2>/dev/null || true

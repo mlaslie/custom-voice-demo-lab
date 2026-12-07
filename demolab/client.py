@@ -6,20 +6,26 @@ ephemeral loopback port in `~/.demolab/port` (`0600`). It never serves standalon
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 import httpx
 
-from . import config
+from . import __version__, config
 
 BASE = ""
 
 
 def _port_file():
     return config.HOME / "port"
+
+
+def _pid_file():
+    return config.HOME / "server.pid"
 
 
 def _saved_port() -> int:
@@ -58,15 +64,87 @@ def _ipc_headers(extra: dict | None = None) -> dict[str, str]:
     return h
 
 
-def running(base: str = "") -> bool:
+def running(base: str = "", *, check_version: bool = True) -> bool:
     target = base or BASE
     if not target:
         return False
     try:
         r = httpx.get(f"{target}/api/health", headers=_ipc_headers(), timeout=1.5)
-        return r.status_code == 200 and r.json().get("app") == "demolab"
+        if r.status_code != 200:
+            return False
+        data = r.json()
+        if data.get("app") != "demolab":
+            return False
+        if check_version and not os.environ.get("DEMOLAB_PORT"):
+            return data.get("version") == __version__
+        return True
     except Exception:
         return False
+
+
+@contextmanager
+def _server_lock():
+    config.HOME.mkdir(parents=True, exist_ok=True)
+    lock_path = config.HOME / "server.lock"
+    with open(lock_path, "a+") as lock_f:
+        try:
+            import fcntl
+
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            pass
+        try:
+            yield
+        finally:
+            try:
+                import fcntl
+
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+
+
+def _stop_superseded_daemon() -> None:
+    pf = _pid_file()
+    if not pf.is_file():
+        return
+    try:
+        pid = int(pf.read_text().strip())
+    except (OSError, ValueError):
+        pf.unlink(missing_ok=True)
+        return
+    if pid <= 0 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        pf.unlink(missing_ok=True)
+        return
+    try:
+        cmd_res = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if "demolab" not in (cmd_res.stdout or ""):
+            pf.unlink(missing_ok=True)
+            return
+    except Exception:
+        pass
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pf.unlink(missing_ok=True)
+        return
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.1)
+        except OSError:
+            break
+    pf.unlink(missing_ok=True)
 
 
 def ensure_server(timeout: float = 30) -> str:
@@ -74,51 +152,56 @@ def ensure_server(timeout: float = 30) -> str:
     if BASE and running(BASE):
         return BASE
 
-    saved = _saved_port()
-    if saved > 0:
-        cand = f"http://127.0.0.1:{saved}"
-        if running(cand):
-            BASE = cand
+    with _server_lock():
+        if BASE and running(BASE):
             return BASE
 
-    env_port = int(os.environ.get("DEMOLAB_PORT", "0") or "0")
-    if env_port > 0:
-        if _in_use(env_port):
-            cand = f"http://127.0.0.1:{env_port}"
+        saved = _saved_port()
+        if saved > 0:
+            cand = f"http://127.0.0.1:{saved}"
             if running(cand):
                 BASE = cand
                 return BASE
-            raise RuntimeError(f"Port {env_port} (DEMOLAB_PORT) is in use by another program.")
-        port = env_port
-    else:
-        port = _free_port()
 
-    BASE = f"http://127.0.0.1:{port}"
-    config.HOME.mkdir(parents=True, exist_ok=True)
-    tok = config.ipc_token()
-    env = {
-        **os.environ,
-        "DEMOLAB_IPC_TOKEN": tok,
-        "DEMOLAB_REQUIRE_IPC_TOKEN": "1",
-    }
-    log = open(config.HOME / "server.log", "ab")
-    subprocess.Popen(
-        [sys.executable, "-m", "demolab", "serve", "--port", str(port)],
-        stdout=log,
-        stderr=log,
-        stdin=subprocess.DEVNULL,
-        env=env,
-        start_new_session=True,
-    )
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        if running(BASE):
-            pf = _port_file()
-            pf.write_text(str(port))
-            pf.chmod(0o600)
-            return BASE
-        time.sleep(0.25)
-    raise RuntimeError(f"The Voice Demo Lab service did not start; see {config.HOME / 'server.log'}")
+        env_port = int(os.environ.get("DEMOLAB_PORT", "0") or "0")
+        if env_port > 0:
+            if _in_use(env_port):
+                cand = f"http://127.0.0.1:{env_port}"
+                if running(cand, check_version=False):
+                    BASE = cand
+                    return BASE
+                raise RuntimeError(f"Port {env_port} (DEMOLAB_PORT) is in use by another program.")
+            port = env_port
+        else:
+            _stop_superseded_daemon()
+            port = _free_port()
+
+        BASE = f"http://127.0.0.1:{port}"
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tok = config.ipc_token()
+        env = {
+            **os.environ,
+            "DEMOLAB_IPC_TOKEN": tok,
+            "DEMOLAB_REQUIRE_IPC_TOKEN": "1",
+        }
+        with open(config.HOME / "server.log", "ab") as log:
+            subprocess.Popen(
+                [sys.executable, "-m", "demolab", "serve", "--port", str(port)],
+                stdout=log,
+                stderr=log,
+                stdin=subprocess.DEVNULL,
+                env=env,
+                start_new_session=True,
+            )
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if running(BASE):
+                pf = _port_file()
+                pf.write_text(str(port))
+                pf.chmod(0o600)
+                return BASE
+            time.sleep(0.25)
+        raise RuntimeError(f"The Voice Demo Lab service did not start; see {config.HOME / 'server.log'}")
 
 
 class ApiError(RuntimeError):

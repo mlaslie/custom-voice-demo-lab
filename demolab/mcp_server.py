@@ -25,7 +25,7 @@ import re
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from . import client, config
+from . import __version__, client, config
 
 READ = ToolAnnotations(readOnlyHint=True)
 SIDECAR_PILL = "[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)"
@@ -34,7 +34,7 @@ STUDIO_APP_URI = "ui://voice-demo-lab/studio.html"
 
 mcp = MCPServer(
     "voice-demo-lab",
-    version="0.9.5",
+    version=__version__,
     instructions=(
         "Voice Demo Lab is a self-contained embedded plugin for Google Antigravity and Claude Desktop App that "
         "automates grounded, narrated 1080p/4K demo/overview videos from slides (created in session or user-provided "
@@ -69,7 +69,14 @@ mcp = MCPServer(
         "6) For `step` segments (once auth is `authenticated` or `not_needed`), execute the walkthrough in the "
         "built-in browser and save `before` / `during` / `result` screenshots via `record_step_frames(...)` "
         "(passing either `path` or `image_b64` / `data_url`). "
-        "7) Verify with `check_demo_readiness(...)` and run `render(...)`."
+        "7) Verify with `check_demo_readiness(...)` and run `render(...)`. "
+        "8) MANDATORY POST-RENDER QA BEFORE RETURNING ANY VIDEO: After `render(...)` finishes, ALWAYS inspect the "
+        "rendered MP4 via `inspect_render_qa(project_id=...)` (or the `qa.contact_sheets` returned in the render "
+        "job result), visually review every contact sheet (`read_file`) to confirm (a) what the narrator is talking "
+        "about is 100% visible and unscrolled on screen, (b) fast-forward banners appear ONLY on silent in-progress "
+        "bridges (never over spoken narration or finished result screens), and (c) multi-source / cross-platform "
+        "capabilities are stated generically across all connected sources. Fix any issue and re-render before "
+        "presenting the video to the user, then record `record_render_qa(project_id=..., status='passed', ...)`."
     ),
 )
 
@@ -136,6 +143,12 @@ def _summary(p: dict, decks: bool = False) -> dict:
                 "resolution": r.get("resolution", "1080p"),
                 "width": r.get("width", 1920),
                 "height": r.get("height", 1080),
+                "qa_status": r.get("qa_status", "pending"),
+                **({"qa_summary": r["qa_summary"]} if r.get("qa_summary") else {}),
+                **({"qa_issues": r["qa_issues"]} if r.get("qa_issues") else {}),
+                **({"qa_contact_sheets": r["qa_contact_sheets"]} if r.get("qa_contact_sheets") else {}),
+                **({"subtitles_vtt": r["subtitles_vtt"]} if r.get("subtitles_vtt") else {}),
+                **({"subtitles_srt": r["subtitles_srt"]} if r.get("subtitles_srt") else {}),
                 **({"drive_url": r["drive_url"]} if r.get("drive_url") else {}),
                 **({"drive_file_id": r["drive_file_id"]} if r.get("drive_file_id") else {}),
                 **({"drive_folder": r["drive_folder"]} if r.get("drive_folder") else {}),
@@ -299,6 +312,7 @@ def get_settings() -> dict:
     keys_by_id = {k["id"]: k for k in st["keys"]}
     return {
         **{k: st[k] for k in ("setup_needed", "tts_model", "output_dir", "audience", "fake_gemini")},
+        "thank_you_subtitle": st.get("thank_you_subtitle", "Thanks for watching."),
         "active_provider": st.get("active_provider", ""),
         "default_resolution": st.get("default_resolution", "1080p"),
         "studio_route": "/setup" if st["setup_needed"] else "/settings",
@@ -424,8 +438,9 @@ def update_settings(
     output_dir: str | None = None,
     default_resolution: str | None = None,
     audience: str | None = None,
+    thank_you_subtitle: str | None = None,
 ) -> dict:
-    """Update non-secret settings (`tts_model`, `output_dir`, `default_resolution` '1080p'|'4k', `audience`)."""
+    """Update non-secret settings (`tts_model`, `output_dir`, `default_resolution` '1080p'|'4k', `audience`, `thank_you_subtitle`)."""
     body = {
         k: v
         for k, v in dict(
@@ -433,6 +448,7 @@ def update_settings(
             output_dir=output_dir,
             default_resolution=default_resolution,
             audience=audience,
+            thank_you_subtitle=thank_you_subtitle,
         ).items()
         if v is not None
     }
@@ -501,13 +517,15 @@ def verify_voice_profile(profile: str = "") -> dict:
 @mcp.tool()
 def use_voice_profile(profile: str, project_id: str = "") -> dict:
     """Switch narrator voice profile globally (when `project_id` is empty) or for a single project."""
-    v = _find_profile(client.call("GET", "/api/settings"), profile)
+    st_cur = client.call("GET", "/api/settings")
+    keys_by_id = {k["id"]: k for k in st_cur["keys"]}
+    v = _find_profile(st_cur, profile)
     if project_id:
         return _summary(client.call("PATCH", f"/api/projects/{project_id}", json={"profile_id": v["id"]})) | {
-            "voice_profile": _profile(v)
+            "voice_profile": _profile(v, keys_by_id)
         }
     st = client.call("POST", f"/api/profiles/{v['id']}/activate")
-    return {"active": _profile(st["active"])}
+    return {"active": _profile(st["active"], keys_by_id)}
 
 
 @mcp.tool(annotations=READ)
@@ -903,15 +921,43 @@ def update_project(
 
 
 @mcp.tool()
+def reload_project_decks(project_id: str) -> dict:
+    """Re-ingest all attached slide decks (`.pptx`, `.pdf`, Google Slides) to pick up updated slides & speaker notes while preserving script segments."""
+    return _summary(client.call("POST", f"/api/projects/{project_id}/decks/reload", json={}), decks=True)
+
+
+@mcp.tool()
 def update_segment(project_id: str, segment_id: str, changes_json: str) -> dict:
-    """Patch one segment with a JSON object of fields (see `script_guide`). Resets `script_approved`."""
+    """Patch one segment with a JSON object of fields (see `script_guide`). Validates Web Auth gate & segment fields. Resets `script_approved`."""
+    from .models import Project
+    from .script import validate
+
+    p_cur = client.call("GET", f"/api/projects/{project_id}")
+    changes = json.loads(changes_json)
+    if not isinstance(changes, dict):
+        raise ValueError("changes_json must decode to a JSON object.")
+
+    idx = next((i for i, s in enumerate(p_cur.get("segments", [])) if s.get("id") == segment_id), -1)
+    if idx < 0:
+        raise ValueError(f"Segment {segment_id!r} not found in project {project_id!r}.")
+    merged = {**p_cur["segments"][idx], **{k: v for k, v in changes.items() if k != "id"}}
+    if merged.get("type") == "step":
+        gate = _web_auth_gate_error(p_cur, has_step_segments=True)
+        if gate is not None:
+            return {"saved": False, **gate}
+
+    proj_obj = Project.model_validate(p_cur)
+    _, errors, warnings = validate([merged], proj_obj)
+    if errors:
+        return {"saved": False, "errors": errors, "warnings": warnings}
+
     return _summary(
         client.call(
             "PATCH",
             f"/api/projects/{project_id}/segments/{segment_id}",
-            json=json.loads(changes_json),
+            json=changes,
         )
-    )
+    ) | ({"warnings": warnings} if warnings else {})
 
 
 @mcp.tool()
@@ -932,11 +978,13 @@ def record_step_frames(
     Each dict in `frames` must include either `path` OR `image_b64` / `data_url`:
       - `path`: absolute path to a local screenshot PNG/JPEG file
       - `image_b64` / `data_url`: raw base64 string or `data:image/...;base64,...` data URL when screenshots are in memory
-      - `phase`: `"before"` | `"during"` | `"result"` (`before`/`during` play during `narration`; `result` plays during `after_narration`)
+      - `phase`: `"before"` | `"during"` | `"ff"` | `"result"` (`before`/`during` play cleanly during `narration`;
+        `ff` plays as a silent fast-forward bridge right after `narration`; `result` plays during `after_narration`)
       - `caption`: short description shown in Studio
+      - `weight`: optional relative timing share within a phase (e.g. `0.25` vs `0.75` to match spoken sentence length)
       - `highlight`: optional `{"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.2, "label": "Enabled status"}` (0..1 normalized or 1920x1080 px)
       - `zoom_to`: optional `{"x": ..., "y": ..., "w": ..., "h": ...}` for smooth camera zoom-in
-      - `ff_what` / `ff_elapsed`: optional fast-forward banner text & simulated wait seconds (e.g. `45`)."""
+      - `ff_what` / `ff_elapsed`: optional silent fast-forward banner text & simulated wait seconds (e.g. `25`)."""
     p_cur = client.call("GET", f"/api/projects/{project_id}")
     gate = _web_auth_gate_error(p_cur, has_step_segments=True)
     if gate is not None:
@@ -999,6 +1047,34 @@ def get_job(job_id: str) -> dict:
 
 
 @mcp.tool()
+def inspect_render_qa(project_id: str, render_index: int = 0) -> dict:
+    """Run mandatory post-render QA on a rendered MP4 (`render_index=0` is the latest render):
+    verifies MP4 video/audio streams via ffprobe, maps exact spoken narration words onto every visual span,
+    checks for fast-forward speech overlaps, duplicate result/FF screens, unweighted multi-frame sync drift,
+    and narrow source-permission phrasing, and extracts numbered MP4 QA Contact Sheet PNGs (`contact_sheets`)
+    for visual `read_file` verification BEFORE returning the video to the user."""
+    return client.call("POST", f"/api/projects/{project_id}/renders/{render_index}/qa/inspect", json={})
+
+
+@mcp.tool()
+def record_render_qa(
+    project_id: str,
+    status: str,
+    summary: str = "",
+    issues: list[str] | None = None,
+    render_index: int = 0,
+) -> dict:
+    """Record post-render QA sign-off (`status='passed' | 'failed'`) after visually reviewing all QA contact sheets
+    and verifying visual-audio sync, fast-forward placement, and source-agnostic accuracy."""
+    p = client.call(
+        "POST",
+        f"/api/projects/{project_id}/renders/{render_index}/qa/record",
+        json={"status": status, "summary": summary, "issues": issues},
+    )
+    return _summary(p)
+
+
+@mcp.tool()
 def sync_gdrive_state(
     connected: bool,
     account_email: str = "",
@@ -1034,16 +1110,18 @@ def record_render_drive_upload(
     drive_url: str,
     drive_file_id: str = "",
     drive_folder: str = "",
-    render_index: int = -1,
+    render_index: int = 0,
 ) -> dict:
     """Record the Google Drive shareable URL and file ID on a rendered MP4 after uploading it via Antigravity's
     official Google Drive (`gdrive`) plugin, so Voice Demo Studio displays an 'Open in Google Drive' button.
-    `render_index`: 0-based index into `project.renders` (defaults to `-1` for the most recent render)."""
+    `render_index`: 0-based index into `project.renders` (`0` and negative values target the most recent render)."""
     p = client.call("GET", f"/api/projects/{project_id}")
     renders = p.get("renders", [])
     if not renders:
         raise ValueError(f"Project {project_id} has no rendered videos yet.")
-    idx = len(renders) - 1 if render_index < 0 else render_index
+    idx = 0 if render_index < 0 else render_index
+    if idx >= len(renders):
+        raise ValueError(f"render_index {render_index} out of range (total renders: {len(renders)}).")
     updated = client.call(
         "PATCH",
         f"/api/projects/{project_id}/renders/{idx}",

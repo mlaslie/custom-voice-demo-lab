@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
+  Captions,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Clapperboard,
   CloudUpload,
@@ -8,7 +10,11 @@ import {
   ExternalLink,
   FolderOpen,
   LogIn,
+  Maximize2,
   PlugZap,
+  RefreshCw,
+  ShieldCheck,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -17,7 +23,9 @@ import {
   effectiveWebAuthStatus,
   isAntigravitySidecarOnly,
   isWebAuthReady,
+  qaSheetUrl,
   sendToAntigravity,
+  subtitlesUrl,
   videoUrl,
   webAuthAccountLabel,
   type GDriveStatus,
@@ -92,22 +100,22 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
   const authAccount = webAuthAccountLabel(p.web_auth);
   const authCheckLabel =
     authStatus === "confirm_account"
-      ? `AGY Browser login verified — confirm_account${authAccount ? ` (${authAccount})` : ""}`
+      ? `AGY Browser account confirmation needed${authAccount ? ` (${authAccount})` : ""}`
       : authStatus === "switching_account"
-        ? "AGY Browser login verified — switching_account (complete sign-in)"
+        ? "AGY Browser account switch in progress (complete sign-in)"
         : authStatus === "login_required"
-          ? "AGY Browser login verified — login_required (sign in inside Browser pane)"
+          ? "AGY Browser sign-in required (sign in inside Browser pane)"
           : authStatus === "authenticated"
             ? `AGY Browser login verified (${authAccount || "authenticated"})`
             : authStatus === "not_needed"
               ? "AGY Browser login verified (not_needed · public site)"
-              : "AGY Browser login verified (unchecked)";
+              : "AGY Browser login check needed (unchecked)";
   const authFixLabel =
     authStatus === "confirm_account"
-      ? "Confirm account in AGY Browser tab"
+      ? "Confirm account in Browser tab"
       : authStatus === "switching_account" || authStatus === "login_required"
-        ? "Complete sign-in in AGY Browser tab"
-        : "AGY Browser tab";
+        ? "Complete sign-in in Browser tab"
+        : "Browser tab";
 
   const checks = [
     {
@@ -140,7 +148,7 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
                 {authFixLabel}
               </button>
             ),
-            soft: steps.length === 0 || authStatus === "unchecked",
+            soft: false,
           },
         ]
       : []),
@@ -284,8 +292,19 @@ function RenderCard({
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupRequested, setSetupRequested] = useState(false);
   const [refreshingFolders, setRefreshingFolders] = useState(false);
+  const [qaOpen, setQaOpen] = useState(r.qa_status === "failed");
+  const [qaBusy, setQaBusy] = useState(false);
+  const [sheetLightbox, setSheetLightbox] = useState<{ src: string; title: string } | null>(null);
+  const sheetDlgRef = useRef<HTMLDialogElement | null>(null);
   const [cardErr, setCardErr] = useState("");
   const prevConnected = useRef<boolean>(Boolean(gdrive?.connected));
+
+  useEffect(() => {
+    const dlg = sheetDlgRef.current;
+    if (!dlg) return;
+    if (sheetLightbox && !dlg.open) dlg.showModal();
+    if (!sheetLightbox && dlg.open) dlg.close();
+  }, [sheetLightbox]);
 
   useEffect(() => {
     const nowConnected = Boolean(gdrive?.connected);
@@ -421,17 +440,71 @@ function RenderCard({
           ? "Verify Google Drive Sign-In"
           : "Sign in to Google Drive";
 
+  const totalSecs = Math.max(0, Math.round(r.seconds));
+  const durationText = `${Math.floor(totalSecs / 60)}:${String(totalSecs % 60).padStart(2, "0")}`;
+  const qaStatus = r.qa_status || "pending";
+  const qaSheets = r.qa_contact_sheets || [];
+  const qaIssues = r.qa_issues || [];
+
+  const handleRerunQa = async () => {
+    setCardErr("");
+    setQaBusy(true);
+    try {
+      await api.inspectRenderQa(projectId, i);
+      onRefreshProject();
+      setQaOpen(true);
+    } catch (e) {
+      setCardErr((e as Error).message);
+    } finally {
+      setQaBusy(false);
+    }
+  };
+
+  const handleMarkQaPassed = async () => {
+    setCardErr("");
+    setQaBusy(true);
+    try {
+      await api.recordRenderQa(projectId, i, {
+        status: "passed",
+        summary: r.qa_summary || "Verified contact sheets and timing in Studio.",
+      });
+      onRefreshProject();
+    } catch (e) {
+      setCardErr((e as Error).message);
+    } finally {
+      setQaBusy(false);
+    }
+  };
+
   return (
     <div className="card overflow-hidden">
-      <video src={videoUrl(projectId, i)} controls preload="metadata" className="aspect-video w-full bg-black" />
+      <video src={videoUrl(projectId, i)} crossOrigin="anonymous" controls preload="metadata" className="aspect-video w-full bg-black">
+        {r.subtitles_vtt && (
+          <track
+            kind="captions"
+            src={subtitlesUrl(projectId, i, "vtt")}
+            srcLang="en"
+            label="English"
+            default
+          />
+        )}
+      </video>
       <div className="space-y-2.5 px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium">{new Date(r.created_at * 1000).toLocaleString()}</span>
           <Badge tone={r.resolution === "4k" ? "violet" : "blue"}>
             {r.resolution === "4k" ? "4K" : "1080p"} · {r.width || (r.resolution === "4k" ? 3840 : 1920)}×{r.height || (r.resolution === "4k" ? 2160 : 1080)}
           </Badge>
+          <Badge tone={qaStatus === "passed" ? "green" : qaStatus === "failed" ? "red" : "amber"}>
+            {qaStatus === "passed" ? "QA Passed" : qaStatus === "failed" ? "QA Failed" : "QA Pending"}
+          </Badge>
+          {r.subtitles_vtt && (
+            <Badge tone="zinc">
+              <Captions className="size-3" aria-hidden="true" /> CC
+            </Badge>
+          )}
           <span className="text-zinc-500">
-            {Math.floor(r.seconds / 60)}:{String(Math.round(r.seconds % 60)).padStart(2, "0")} · {r.segments} segments
+            {durationText} · {r.segments} segments
           </span>
           {r.drive_url && (
             <Badge tone="green">
@@ -453,6 +526,24 @@ function RenderCard({
           >
             Download MP4
           </Button>
+          {r.subtitles_vtt && (
+            <a
+              href={subtitlesUrl(projectId, i, "vtt", true)}
+              download
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              .VTT
+            </a>
+          )}
+          {r.subtitles_srt && (
+            <a
+              href={subtitlesUrl(projectId, i, "srt", true)}
+              download
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              .SRT
+            </a>
+          )}
 
           {r.drive_url && (
             <a
@@ -510,7 +601,72 @@ function RenderCard({
           <Button size="sm" variant="ghost" icon={<FolderOpen className="size-3.5" />} onClick={() => api.reveal(projectId, i)}>
             Show in Finder
           </Button>
+
+          <button
+            type="button"
+            onClick={() => setQaOpen((v) => !v)}
+            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <span>QA &amp; Sheets ({qaSheets.length})</span>
+            <ChevronDown className={`size-3.5 transition ${qaOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+          </button>
         </div>
+
+        {qaOpen && (
+          <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Post-Render QA Review</span>
+                <Badge tone={qaStatus === "passed" ? "green" : qaStatus === "failed" ? "red" : "amber"}>
+                  {qaStatus}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button size="sm" variant="secondary" busy={qaBusy} icon={<RefreshCw className="size-3.5" />} onClick={handleRerunQa}>
+                  Re-run QA
+                </Button>
+                {qaStatus !== "passed" && (
+                  <Button size="sm" variant="primary" busy={qaBusy} icon={<ShieldCheck className="size-3.5" />} onClick={handleMarkQaPassed}>
+                    Mark Passed
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {r.qa_summary && <p className="text-xs text-zinc-700 dark:text-zinc-300">{r.qa_summary}</p>}
+
+            {qaIssues.length > 0 && (
+              <ul className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                {qaIssues.map((issue, idx) => (
+                  <li key={idx}>{issue}</li>
+                ))}
+              </ul>
+            )}
+
+            {qaSheets.length > 0 ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {qaSheets.map((_, sIdx) => {
+                  const src = qaSheetUrl(projectId, i, sIdx);
+                  return (
+                    <button
+                      key={sIdx}
+                      type="button"
+                      onClick={() => setSheetLightbox({ src, title: `Post-Render QA Contact Sheet #${sIdx + 1}` })}
+                      className="group relative overflow-hidden rounded-lg border border-zinc-200 bg-zinc-900 text-left dark:border-zinc-700"
+                    >
+                      <img src={src} alt={`QA contact sheet ${sIdx + 1}`} className="w-full object-cover transition group-hover:opacity-90" />
+                      <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white">
+                        <Maximize2 className="size-3" /> Sheet {sIdx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500">No QA contact sheets generated yet. Click Re-run QA to build MP4 midpoint sheets.</p>
+            )}
+          </div>
+        )}
 
         {downloadedPath && (
           <Alert tone="blue">
@@ -564,6 +720,28 @@ function RenderCard({
         onRefreshFolders={handleRefreshFolders}
         onConfirm={handleConfirmDriveUpload}
       />
+
+      <dialog
+        ref={sheetDlgRef}
+        aria-label={sheetLightbox?.title || "QA Contact Sheet"}
+        onClose={() => setSheetLightbox(null)}
+        onClick={(e) => {
+          if (e.target === sheetDlgRef.current) setSheetLightbox(null);
+        }}
+        className="m-auto max-h-[92vh] w-[min(94vw,72rem)] rounded-2xl border border-zinc-200 bg-white p-3 text-zinc-900 shadow-2xl backdrop:bg-black/65 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+      >
+        {sheetLightbox && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-xs font-semibold">{sheetLightbox.title}</span>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setSheetLightbox(null)}>
+                <X className="size-4" />
+              </Button>
+            </div>
+            <img src={sheetLightbox.src} alt={sheetLightbox.title} className="max-h-[82vh] w-full rounded-xl object-contain" />
+          </div>
+        )}
+      </dialog>
     </div>
   );
 }

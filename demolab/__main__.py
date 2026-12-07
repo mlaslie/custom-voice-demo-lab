@@ -38,7 +38,18 @@ def main() -> None:
         pf = config.HOME / "port"
         pf.write_text(str(port))
         pf.chmod(0o600)
-        uvicorn.run("demolab.api:app", host="127.0.0.1", port=port, log_level="warning")
+        pid_file = config.HOME / "server.pid"
+        my_pid = str(os.getpid())
+        pid_file.write_text(my_pid)
+        pid_file.chmod(0o600)
+        try:
+            uvicorn.run("demolab.api:app", host="127.0.0.1", port=port, log_level="warning")
+        finally:
+            try:
+                if pid_file.is_file() and pid_file.read_text().strip() == my_pid:
+                    pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
     elif a.cmd == "mcp":
         from .mcp_server import main as run
         run()

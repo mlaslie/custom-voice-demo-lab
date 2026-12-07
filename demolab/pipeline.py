@@ -1,16 +1,18 @@
 """Render: narration (TTS, cached) -> pure-Pillow title cards -> slides + AGY browser frames -> MP4."""
 from __future__ import annotations
 
+import concurrent.futures
 import pathlib
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import NamedTuple
 
 import httpx
 
-from . import config, gemini, sources, store
+from . import config, gemini, qa, sources, store
 from .cards import card_key, is_thank_you_segment, render_cards, thank_you_card
 from .compose import StepSequence, Still, compose
 from .models import Project, RESOLUTION_DIMS, Render, Resolution, normalize_resolution
@@ -166,6 +168,15 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
                 "Capture AGY browser frames (`record_step_frames`) before rendering for step(s): "
                 + ", ".join(missing)
             )
+    bad_slides = [
+        s.title or f"segment {i + 1}"
+        for i, s in enumerate(p.segments)
+        if s.type == "slide" and (s.slide is None or not 0 <= s.slide < len(p.slides))
+    ]
+    if bad_slides:
+        raise ValueError(
+            "Slide index out of range for segment(s): " + ", ".join(bad_slides)
+        )
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is not installed (`brew install ffmpeg`).")
 
@@ -180,17 +191,40 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)
 
-    # 1. narration (Gemini TTS, cached by text+voice+style+model+scope)
+    # 1. narration (Gemini TTS, cached by text+voice+style+model+scope; bounded parallel synthesis)
     texts = [(s.id, s.narration) for s in p.segments if s.narration.strip()] + \
             [(f"{s.id}:after", s.after_narration) for s in steps if s.after_narration.strip()]
-    audio: dict[str, tuple[pathlib.Path, float]] = {}
-    for n, (key, text) in enumerate(texts):
-        job.say(f"Narrating {n + 1}/{len(texts)}", 0.45 * n / max(1, len(texts)))
-        audio[key] = narrate(p, text.strip())
+    unique_texts = list(dict.fromkeys(t.strip() for _, t in texts))
+    synth_by_text: dict[str, tuple[pathlib.Path, float]] = {}
+    if unique_texts:
+        progress_lock = threading.Lock()
+        completed = 0
+        total_u = len(unique_texts)
+        job.say(f"Narrating 0/{total_u}", 0.02)
+
+        def _synth_one(clean_text: str) -> tuple[str, tuple[pathlib.Path, float]]:
+            return clean_text, narrate(p, clean_text)
+
+        workers = min(3, total_u)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(_synth_one, txt) for txt in unique_texts]
+            for fut in concurrent.futures.as_completed(futs):
+                txt, clip = fut.result()
+                synth_by_text[txt] = clip
+                with progress_lock:
+                    completed += 1
+                    job.say(f"Narrating {completed}/{total_u}", 0.45 * completed / total_u)
+    audio: dict[str, tuple[pathlib.Path, float]] = {
+        key: synth_by_text[text.strip()] for key, text in texts
+    }
 
     # 2. title cards (pure Pillow, supersampled) + guaranteed closing Thank You slide
     job.say(f"Rendering {res.upper()} title cards", 0.50)
-    auto_thank_you = None if is_thank_you_segment(p.segments[-1]) else thank_you_card(p.name)
+    auto_thank_you = (
+        None
+        if is_thank_you_segment(p.segments[-1])
+        else thank_you_card(p.name, sub=st.thank_you_subtitle)
+    )
     cards = [s.model_dump(include={"title", "kicker", "sub", "bullets"}) for s in p.segments if s.type == "card"]
     if auto_thank_you is not None:
         cards.append(auto_thank_you)
@@ -199,15 +233,20 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
     # 3. compose MP4 from cards, slides (re-rendered natively at target res if >1080p), and captured AGY browser frames
     job.say(f"Composing {res.upper()} ({w}x{h}) video", 0.65)
     pieces: list[Still | StepSequence] = []
+    subtitle_texts: dict[tuple[str, str], str] = {}
     slides_dir = sources.slides_for_resolution(p, width=w, height=h)
     step_frames_dir = store.sub(p.id, "frames")
     for s in p.segments:
         clip = [audio[s.id]] if s.id in audio else []
+        if s.narration.strip():
+            subtitle_texts[(s.id, "narration")] = s.narration.strip()
         if s.type == "card":
-            pieces.append(Still(card_png[card_key(s.model_dump())], clip))
+            pieces.append(Still(card_png[card_key(s.model_dump())], clip, seg_id=s.id, seg_type="card", title=s.title))
         elif s.type == "slide" and s.slide is not None and s.slide < len(p.slides):
-            pieces.append(Still(slides_dir / p.slides[s.slide], clip))
+            pieces.append(Still(slides_dir / p.slides[s.slide], clip, seg_id=s.id, seg_type="slide", title=s.title))
         elif s.type == "step":
+            if s.after_narration.strip():
+                subtitle_texts[(s.id, "after_narration")] = s.after_narration.strip()
             pieces.append(
                 StepSequence(
                     seg_id=s.id,
@@ -215,13 +254,29 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
                     frames_dir=step_frames_dir,
                     narration_clip=audio.get(s.id),
                     after_clip=audio.get(f"{s.id}:after"),
+                    title=s.title,
                 )
             )
     if auto_thank_you is not None:
-        pieces.append(Still(card_png[card_key(auto_thank_you)], []))
+        pieces.append(Still(card_png[card_key(auto_thank_you)], [], seg_id="auto_thank_you", seg_type="card", title="Thank you"))
     name = f"{_slug(p.name)}-{res}-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
     out = out_root / name
-    secs = compose(pieces, [], [], build / "frames", build / "work", out, width=w, height=h)
+    vtt_out = out.with_suffix(".vtt")
+    srt_out = out.with_suffix(".srt")
+    timeline: dict = {}
+    secs = compose(
+        pieces,
+        [],
+        [],
+        build / "frames",
+        build / "work",
+        out,
+        width=w,
+        height=h,
+        timeline_out=timeline,
+        subtitle_texts=subtitle_texts,
+        subtitles_out=(vtt_out, srt_out),
+    )
     if not keep_build:
         shutil.rmtree(build, ignore_errors=True)
 
@@ -233,7 +288,26 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
         resolution=res,
         width=w,
         height=h,
+        subtitles_vtt=str(vtt_out) if vtt_out.is_file() else "",
+        subtitles_srt=str(srt_out) if srt_out.is_file() else "",
     )
     store.mutate(pid, lambda q: q.renders.insert(0, r))
-    job.say(f"Rendered {secs / 60:.1f} min -> {out}", 1.0)
-    return {"file": str(out), "seconds": secs, "resolution": res, "width": w, "height": h}
+    job.say("Running post-render QA & building contact sheets", 0.92)
+    qa_report = qa.inspect_render(pid, render_index=0, timeline=timeline, extract_frames=True)
+    job.say(f"Rendered {secs / 60:.1f} min -> {out} (QA: {len(qa_report['errors'])} errors, {len(qa_report['warnings'])} warnings)", 1.0)
+    return {
+        "file": str(out),
+        "seconds": secs,
+        "resolution": res,
+        "width": w,
+        "height": h,
+        "qa": {
+            "qa_status": qa_report["qa_status"],
+            "automated_checks_clean": qa_report["automated_checks_clean"],
+            "errors": qa_report["errors"],
+            "warnings": qa_report["warnings"],
+            "span_count": qa_report["span_count"],
+            "contact_sheets": qa_report["contact_sheets"],
+            "next": qa_report["next"],
+        },
+    }

@@ -9,15 +9,19 @@ Supports three visual piece types:
 """
 from __future__ import annotations
 
+import array as _array
 import bisect
 import math
+import os
 import pathlib
+import shutil
 import subprocess
 import wave
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
+from . import subtitles
 from .models import HighlightBox, StepFrame
 
 W, H = 1920, 1080
@@ -59,6 +63,9 @@ def _font(paths: list[str], size: int):
 class Still:
     image: pathlib.Path
     clips: list[tuple[pathlib.Path, float]] = field(default_factory=list)   # narration wavs, in order
+    seg_id: str = ""
+    seg_type: str = "card"
+    title: str = ""
 
 
 @dataclass
@@ -68,6 +75,7 @@ class StepSequence:
     frames_dir: pathlib.Path
     narration_clip: tuple[pathlib.Path, float] | None = None
     after_clip: tuple[pathlib.Path, float] | None = None
+    title: str = ""
 
 
 @dataclass
@@ -236,17 +244,24 @@ def compose(
     out: pathlib.Path,
     width: int = W,
     height: int = H,
+    timeline_out: dict | None = None,
+    subtitle_texts: dict[tuple[str, str], str] | None = None,
+    subtitles_out: tuple[pathlib.Path, pathlib.Path] | None = None,
+    normalize_audio: bool = True,
 ) -> float:
-    """Returns the rendered MP4 video length in seconds."""
+    """Returns the rendered MP4 video length in seconds (and populates `timeline_out` if provided)."""
     work.mkdir(parents=True, exist_ok=True)
     fts = [f[0] for f in frames]
     entries: list[tuple[pathlib.Path, float]] = []
     placed: list[tuple[pathlib.Path, float]] = []
+    visual_spans: list[dict] = []
+    audio_spans: list[dict] = []
     T = 0.0
     nblend = 0
     nstep = 0
 
     jpgs: dict[pathlib.Path, pathlib.Path] = {}
+    step_bases: dict[tuple[str, str, str], pathlib.Path] = {}
 
     def to_jpg(f: pathlib.Path) -> pathlib.Path:
         if f.suffix.lower() in (".jpg", ".jpeg") and f.parent == work:
@@ -286,13 +301,19 @@ def compose(
 
     def prepare_step_base(sf: StepFrame, sdir: pathlib.Path) -> pathlib.Path:
         nonlocal nstep
+        hl_sig = sf.highlight.model_dump_json() if sf.highlight else ""
+        cache_k = (str(sdir), sf.file, hl_sig)
+        if cache_k in step_bases and step_bases[cache_k].exists():
+            return step_bases[cache_k]
         raw_p = sdir / sf.file
-        im = Image.open(raw_p).convert("RGB").resize((width, height), Image.LANCZOS)
+        with Image.open(raw_p) as opened:
+            im = opened.convert("RGB").resize((width, height), Image.LANCZOS)
         if sf.highlight:
             im = apply_highlight(im, sf.highlight)
         nstep += 1
         out_p = work / f"stepbase{nstep:05d}.jpg"
         im.save(out_p, quality=95)
+        step_bases[cache_k] = out_p
         return out_p
 
     def emit_step_frames(
@@ -301,6 +322,10 @@ def compose(
         total_dur: float,
         prev: pathlib.Path | None,
         lead_xfade: float = XFADE,
+        seg_id: str = "",
+        seg_title: str = "",
+        span_phase: str = "action",
+        render_ff: bool = False,
     ) -> pathlib.Path | None:
         nonlocal nstep
         if not sfs:
@@ -311,15 +336,22 @@ def compose(
 
         inner_xfades = max(0, len(sfs) - 1) * 0.24
         usable = max(0.6 * len(sfs), total_dur - inner_xfades)
-        per = usable / len(sfs)
+        weights = [max(0.1, float(sf.weight or 1.0)) for sf in sfs]
+        w_sum = sum(weights) or float(len(sfs))
 
         last_emitted = bases[0]
-        for idx, (sf, base_jpg) in enumerate(zip(sfs, bases)):
+        for idx, (sf, base_jpg, w_i) in enumerate(zip(sfs, bases, weights)):
             if idx > 0:
                 crossfade(last_emitted, base_jpg, 0.24)
-            dur = ff_out_len(sf.ff_elapsed or 30.0) if (sf.ff_what and total_dur <= 2.0) else per
-            if sf.ff_what:
-                raw_wait = max(dur * 2.0, sf.ff_elapsed or 30.0)
+            t0 = T
+            if render_ff:
+                dur = ff_out_len(sf.ff_elapsed or 25.0)
+            else:
+                dur = usable * (w_i / w_sum)
+
+            if render_ff and (sf.ff_what or sf.phase == "ff"):
+                ff_label = sf.ff_what.strip() or sf.caption.strip() or "Processing request"
+                raw_wait = max(dur * 2.5, sf.ff_elapsed or 25.0)
                 n = max(2, round(dur * FF_FPS))
                 step_dt = dur / n
                 speed = raw_wait / dur
@@ -328,7 +360,7 @@ def compose(
                     nstep += 1
                     g = work / f"stepff{nstep:06d}.jpg"
                     im_k = _zoom_crop(src_im, sf.zoom_to, k / max(1, n - 1), width, height) if sf.zoom_to else src_im
-                    banner(im_k, (k + 0.5) * step_dt * speed, sf.ff_what, speed).save(g, quality=92)
+                    banner(im_k, (k + 0.5) * step_dt * speed, ff_label, speed).save(g, quality=92)
                     add(g, step_dt)
                     last_emitted = g
             elif sf.zoom_to:
@@ -344,6 +376,24 @@ def compose(
             else:
                 add(base_jpg, dur)
                 last_emitted = base_jpg
+
+            visual_spans.append(
+                {
+                    "segment_id": seg_id,
+                    "segment_type": "step",
+                    "title": seg_title,
+                    "phase": "fast_forward" if render_ff else span_phase,
+                    "frame_id": sf.id,
+                    "source_file": str(sdir / sf.file),
+                    "caption": sf.caption,
+                    "weight": float(sf.weight or 1.0),
+                    "ff_what": (sf.ff_what or sf.caption) if render_ff else "",
+                    "ff_elapsed": float(sf.ff_elapsed or 0.0) if render_ff else 0.0,
+                    "t_start": round(t0, 3),
+                    "t_end": round(T, 3),
+                    "duration": round(T - t0, 3),
+                }
+            )
         return last_emitted
 
     prev_kind, prev_last = None, None
@@ -352,57 +402,162 @@ def compose(
             first = pc.image
             if prev_last is not None:
                 crossfade(prev_last, first, XFADE if prev_kind == "rec" else SLIDE_XFADE)
+            t0 = T
             if not pc.clips:
                 add(pc.image, STILL_READ)
             else:
                 t = T + LEAD
                 for wav, _ in pc.clips:
+                    wlen = _wav_len(wav)
                     placed.append((wav, t))
-                    t += _wav_len(wav) + 0.6
+                    audio_spans.append(
+                        {
+                            "segment_id": pc.seg_id,
+                            "kind": "narration",
+                            "wav": str(wav),
+                            "t_start": round(t, 3),
+                            "t_end": round(t + wlen, 3),
+                            "duration": round(wlen, 3),
+                        }
+                    )
+                    t += wlen + 0.6
                 add(pc.image, (t - T) - 0.6 + TAIL)
+            visual_spans.append(
+                {
+                    "segment_id": pc.seg_id,
+                    "segment_type": pc.seg_type or "card",
+                    "title": pc.title,
+                    "phase": "still",
+                    "frame_id": "",
+                    "source_file": str(pc.image),
+                    "caption": pc.title,
+                    "weight": 1.0,
+                    "ff_what": "",
+                    "ff_elapsed": 0.0,
+                    "t_start": round(t0, 3),
+                    "t_end": round(T, 3),
+                    "duration": round(T - t0, 3),
+                }
+            )
             prev_kind, prev_last = "still", pc.image
             continue
 
         if isinstance(pc, StepSequence):
             if not pc.frames:
                 continue
+            res_frames = [f for f in pc.frames if f.phase == "result"]
+            non_res = [f for f in pc.frames if f.phase != "result"]
             if pc.after_clip:
-                res_frames = [f for f in pc.frames if f.phase == "result"]
-                act_frames = [f for f in pc.frames if f.phase != "result"]
                 if not res_frames:
                     if len(pc.frames) >= 2:
-                        act_frames, res_frames = pc.frames[:-1], [pc.frames[-1]]
+                        non_res, res_frames = pc.frames[:-1], [pc.frames[-1]]
                     else:
-                        act_frames, res_frames = pc.frames, pc.frames
-                if not act_frames:
-                    act_frames = [res_frames[0]]
+                        non_res, res_frames = pc.frames, pc.frames
+                if not non_res:
+                    non_res = [res_frames[0].model_copy(update={"phase": "before", "ff_what": "", "ff_elapsed": 0})]
             else:
-                act_frames, res_frames = pc.frames, []
+                if not non_res and res_frames:
+                    if len(res_frames) == 1:
+                        non_res = [res_frames[0].model_copy(update={"phase": "before", "ff_what": "", "ff_elapsed": 0})]
+                        res_frames = []
+                    else:
+                        non_res = [res_frames[0].model_copy(update={"phase": "before", "ff_what": "", "ff_elapsed": 0})]
+                        res_frames = res_frames[1:]
 
-            # Phase 1: action frames + primary narration
-            # First crossfade from previous piece so T reflects exact post-crossfade start
-            first_act_preview = prepare_step_base(act_frames[0], pc.frames_dir)
-            if prev_last is not None:
-                crossfade(prev_last, first_act_preview, XFADE)
-            if pc.narration_clip:
-                wav1, _ = pc.narration_clip
-                dur1 = _wav_len(wav1)
-                placed.append((wav1, T + 0.35))
-                act_dur = 0.35 + dur1 + (0.45 if res_frames else TAIL)
-            else:
-                act_dur = 1.6 if res_frames else STILL_READ
-            cur_last = emit_step_frames(act_frames, pc.frames_dir, act_dur, prev=None)
+            # Separate silent fast-forward frames (`phase == "ff"` or `ff_what != ""`) from clean action frames
+            # so a dimming fast-forward HUD NEVER plays on top of 1x spoken narration.
+            ff_frames = [f for f in non_res if f.phase == "ff" or bool(f.ff_what.strip())]
+            act_frames = [f for f in non_res if f not in ff_frames]
+            if not act_frames and pc.narration_clip and ff_frames:
+                act_frames = [
+                    ff_frames[0].model_copy(update={"phase": "before", "ff_what": "", "ff_elapsed": 0})
+                ]
+            elif not act_frames and not ff_frames and res_frames:
+                act_frames = [res_frames[0].model_copy(update={"phase": "before", "ff_what": "", "ff_elapsed": 0})]
 
-            # Phase 2: result frames + after_narration (if present)
-            if pc.after_clip and res_frames:
+            cur_last = prev_last
+
+            # Phase 1: clean action frames + 1x primary narration (never obscured by fast-forward banners)
+            if act_frames:
+                first_act_preview = prepare_step_base(act_frames[0], pc.frames_dir)
+                if cur_last is not None:
+                    crossfade(cur_last, first_act_preview, XFADE)
+                if pc.narration_clip:
+                    wav1, _ = pc.narration_clip
+                    dur1 = _wav_len(wav1)
+                    placed.append((wav1, T + 0.35))
+                    audio_spans.append(
+                        {
+                            "segment_id": pc.seg_id,
+                            "kind": "narration",
+                            "wav": str(wav1),
+                            "t_start": round(T + 0.35, 3),
+                            "t_end": round(T + 0.35 + dur1, 3),
+                            "duration": round(dur1, 3),
+                        }
+                    )
+                    act_dur = 0.35 + dur1 + (0.35 if (ff_frames or res_frames) else TAIL)
+                else:
+                    act_dur = 1.6 if (ff_frames or res_frames) else STILL_READ
+                cur_last = emit_step_frames(
+                    act_frames,
+                    pc.frames_dir,
+                    act_dur,
+                    prev=None,
+                    seg_id=pc.seg_id,
+                    seg_title=pc.title,
+                    span_phase="action",
+                    render_ff=False,
+                )
+
+            # Phase 1.5: silent fast-forward bridge AFTER primary narration completes & BEFORE result reveal
+            if ff_frames:
+                first_ff_preview = prepare_step_base(ff_frames[0], pc.frames_dir)
+                if cur_last is not None:
+                    crossfade(cur_last, first_ff_preview, XFADE if not act_frames else 0.24)
+                cur_last = emit_step_frames(
+                    ff_frames,
+                    pc.frames_dir,
+                    0.0,
+                    prev=None,
+                    seg_id=pc.seg_id,
+                    seg_title=pc.title,
+                    span_phase="fast_forward",
+                    render_ff=True,
+                )
+
+            # Phase 2: result frames (+ after_narration when present)
+            if res_frames:
                 first_res_preview = prepare_step_base(res_frames[0], pc.frames_dir)
                 if cur_last is not None:
                     crossfade(cur_last, first_res_preview, 0.28)
-                wav2, _ = pc.after_clip
-                dur2 = _wav_len(wav2)
-                placed.append((wav2, T + 0.25))
-                res_dur = 0.25 + dur2 + TAIL
-                cur_last = emit_step_frames(res_frames, pc.frames_dir, res_dur, prev=None)
+                if pc.after_clip:
+                    wav2, _ = pc.after_clip
+                    dur2 = _wav_len(wav2)
+                    placed.append((wav2, T + 0.25))
+                    audio_spans.append(
+                        {
+                            "segment_id": pc.seg_id,
+                            "kind": "after_narration",
+                            "wav": str(wav2),
+                            "t_start": round(T + 0.25, 3),
+                            "t_end": round(T + 0.25 + dur2, 3),
+                            "duration": round(dur2, 3),
+                        }
+                    )
+                    res_dur = 0.25 + dur2 + TAIL
+                else:
+                    res_dur = max(2.4, 2.2 * len(res_frames))
+                cur_last = emit_step_frames(
+                    res_frames,
+                    pc.frames_dir,
+                    res_dur,
+                    prev=None,
+                    seg_id=pc.seg_id,
+                    seg_title=pc.title,
+                    span_phase="result",
+                    render_ff=False,
+                )
 
             prev_kind, prev_last = "rec", cur_last
             continue
@@ -435,11 +590,16 @@ def compose(
 
     if not entries:
         raise ValueError("Nothing to render: the script has no renderable segments.")
+
+    def _ffconcat_quote(path: pathlib.Path) -> str:
+        return str(path).replace("'", "'\\''")
+
     lst = work / "concat.txt"
     lst.write_text(
         "ffconcat version 1.0\n"
-        + "".join(f"file '{p}'\nduration {d:.4f}\n" for p, d in entries)
-        + f"file '{entries[-1][0]}'\n"
+        + "".join(f"file '{_ffconcat_quote(p)}'\nduration {d:.4f}\n" for p, d in entries)
+        + f"file '{_ffconcat_quote(entries[-1][0])}'\n",
+        encoding="utf-8",
     )
 
     pcm = bytearray(int(T * SR + SR) * 2)
@@ -455,19 +615,58 @@ def compose(
         w.setframerate(SR)
         w.writeframes(bytes(pcm))
 
+    if timeline_out is not None:
+        timeline_out["total_seconds"] = round(T, 3)
+        timeline_out["width"] = width
+        timeline_out["height"] = height
+        timeline_out["visual_spans"] = visual_spans
+        timeline_out["audio_spans"] = audio_spans
+
+    sub_files: tuple[pathlib.Path, pathlib.Path] | None = None
+    if subtitle_texts and audio_spans:
+        sub_files = subtitles.write_subtitles(
+            subtitle_texts,
+            audio_spans,
+            work / "captions.vtt",
+            work / "captions.srt",
+        )
+
+    has_audio_signal = bool(placed) and os.environ.get("DEMOLAB_FAKE_GEMINI") != "1"
+    if has_audio_signal:
+        samp = _array.array("h")
+        samp.frombytes(bytes(pcm))
+        if len(samp) > 10:
+            sampled = samp[::32]
+            hi = max(abs(x) for x in sampled)
+            has_audio_signal = hi > 16 and (max(sampled) != min(sampled))
+        else:
+            has_audio_signal = False
+
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".part.mp4")
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "concat", "-safe", "0", "-i", str(lst),
-            "-i", str(narr),
-            "-vf", f"fps={FPS},scale={width}:{height}:flags=lanczos,format=yuv420p",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-tune", "stillimage",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-            "-t", f"{T:.2f}", str(tmp),
-        ],
-        check=True,
-    )
+    ff_cmd: list[str] = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "concat", "-safe", "0", "-i", str(lst),
+        "-i", str(narr),
+    ]
+    if sub_files:
+        ff_cmd.extend(["-i", str(sub_files[1])])
+    ff_cmd.extend(["-vf", f"fps={FPS},scale={width}:{height}:flags=lanczos,format=yuv420p"])
+    if normalize_audio and has_audio_signal:
+        ff_cmd.extend(["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"])
+    if sub_files:
+        ff_cmd.extend(["-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0"])
+    ff_cmd.extend(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-tune", "stillimage"])
+    ff_cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+    if sub_files:
+        ff_cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", "language=eng"])
+    ff_cmd.extend(["-movflags", "+faststart", "-t", f"{T:.2f}", str(tmp)])
+    subprocess.run(ff_cmd, check=True)
     tmp.replace(out)   # no half-written MP4 under the final name if ffmpeg fails
+    if sub_files and subtitles_out:
+        vtt_dest, srt_dest = subtitles_out
+        vtt_dest.parent.mkdir(parents=True, exist_ok=True)
+        srt_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(sub_files[0], vtt_dest)
+        shutil.copy2(sub_files[1], srt_dest)
     return T

@@ -142,8 +142,10 @@ Every script must be rooted in verified technical reality—never guesswork:
 For projects with `step` segments (only once `web_auth.status` is `"authenticated"` or `"not_needed"`):
 1. Execute the step choreography in the authenticated built-in browser (Antigravity's `browser` subagent via `send_message` / `invoke_subagent(TypeName="browser", Model="flash", ...)`, or Claude Desktop's built-in side-panel browser):
    - For each `step` segment, run the step's `actions` on the live page (`goto`, `click`, `fill`, `hover`, `scroll`, `wait_for`) and capture clean 16:9 screenshots at key moments:
-     - `"before"` / `"during"`: initial view or action in progress (shown during `narration`)
+     - `"before"` / `"during"`: initial view or action setup (shown cleanly at 100% brightness during `narration`)
+     - `"ff"`: in-progress / loading screenshot played as a **silent fast-forward bridge** right *after* `narration` finishes and *before* `after_narration` begins (never use the finished `result` screenshot for `"ff"`!)
      - `"result"`: completed outcome on screen (shown during `after_narration`)
+   - **Synchronization rule**: Prefer **1 visual beat per `step` segment** so what the narrator describes is 100% visible on screen the entire time. If a `step` includes 2–3 frames in the same phase, set `"weight"` on each frame proportional to the spoken word count describing that screen so transitions never lag behind or jump ahead of the narrator.
 2. Attach each step's screenshots via **`record_step_frames(project_id, segment_id, frames=[...])`** (providing either a local file `path` OR in-memory `image_b64` / `data_url`):
    ```json
    [
@@ -151,6 +153,13 @@ For projects with `step` segments (only once `web_auth.status` is `"authenticate
        "path": "/abs/path/to/step1_before.png",
        "phase": "before",
        "caption": "Cloud Healthcare API library page"
+     },
+     {
+       "path": "/abs/path/to/step1_enabling.png",
+       "phase": "ff",
+       "caption": "Enabling Cloud Healthcare API",
+       "ff_what": "Provisioning FHIR dataset",
+       "ff_elapsed": 45
      },
      {
        "path": "/abs/path/to/step1_result.png",
@@ -161,15 +170,21 @@ For projects with `step` segments (only once `web_auth.status` is `"authenticate
      }
    ]
    ```
-   - For long cloud/build waits (`ff: true`), set `"ff_what": "Provisioning FHIR dataset"` and `"ff_elapsed": 45` on the `"during"` frame to render an animated fast-forward HUD banner!
 
 ---
 
-### Step 8: Readiness Check & Final Render (`check_demo_readiness` -> `render`)
+### Step 8: Readiness Check, Render & Mandatory Post-Render Video QA (`check_demo_readiness` -> `render` -> `inspect_render_qa` -> `record_render_qa`)
 1. Call `get_project(project_id)` first to pick up any line edits or pacing tweaks the user made in Voice Demo Studio.
-2. Call `check_demo_readiness(project_id)` and resolve any `blockers` (unapproved script, missing step frames, unverified or unconfirmed login such as `confirm_account`, `switching_account`, `login_required`, or `unchecked`).
-3. Call `render(project_id, resolution="1080p" | "4k", wait=True)` (omit `resolution` to use the project/settings default; pass `wait=False` + `get_job` for very long videos). `.pptx` and `.pdf` slide decks natively re-rasterize at `3840×2160` for `4k`.
-4. Share the rendered `.mp4` clickable `file://` link and remind the user they can watch or download it directly in the **Render** tab of `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`.
+2. Call `check_demo_readiness(project_id)` and resolve all `blockers` AND any multi-frame sync / fast-forward `warnings`.
+3. Call `render(project_id, resolution="1080p" | "4k", wait=True)` (or `wait=False` + `get_job` for longer videos). Every render automatically generates a post-render QA report and numbered MP4 **QA Contact Sheets** (`qa.contact_sheets`).
+4. **MANDATORY POST-RENDER QA LOOP (Never skip before returning a video to the user)**:
+   - Call `inspect_render_qa(project_id, render_index=0)` (or inspect `result["qa"]` from `render` / `get_job`) and visually read **every PNG in `contact_sheets`** via `read_file`.
+   - Verify across every single visual span:
+     1. **Visual-Audio Sync**: Everything the narrator talks about in `spoken_during` is 100% visible, legible, and unscrolled on that exact frame (no wrong dialog, no lagging menu, no clipped slide or scrolled-off prompt).
+     2. **Fast-Forward Accuracy**: `FAST_FORWARD` banners appear **only** on silent in-progress bridges between setup narration and result reveal — never over spoken narration and never over an already-finished result screen.
+     3. **Source-Agnostic & Grounded Accuracy**: Platform-wide capabilities (such as honoring source roles/ACLs across Google Workspace, Microsoft 365, and enterprise connectors) are stated generically across all connected sources rather than narrowly tied to a single vendor's drive.
+   - **If ANY defect is found**: Fix the slides, narration, segment splits, frame `weight`s, or `phase="ff"` frames, re-render (`render(project_id, force=True)`), and re-verify the new QA contact sheets before replying to the user!
+   - **Once verified clean**: Call `record_render_qa(project_id, status="passed", summary=...)`, then share the rendered `.mp4` clickable `file://` link and remind the user they can watch or download it in the **Render** tab of `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`.
 
 ---
 

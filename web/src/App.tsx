@@ -33,14 +33,19 @@ export default function App() {
     });
     if (!checkedInitialUiState.current) {
       checkedInitialUiState.current = true;
-      api
-        .uiState()
-        .then((st) => {
-          if (st.route && st.route !== "/" && loc.pathname === "/" && Date.now() / 1000 - st.updated_at < 120) {
-            navigate(st.route);
-          }
-        })
-        .catch(() => {});
+      const embedInitial = window.__DEMOLAB_EMBED__?.initialRoute;
+      if (embedInitial && embedInitial !== "/" && loc.pathname === "/") {
+        navigate(embedInitial, { replace: true });
+      } else {
+        api
+          .uiState()
+          .then((st) => {
+            if (st.route && st.route !== "/" && loc.pathname === "/" && Date.now() / 1000 - st.updated_at < 120) {
+              navigate(st.route);
+            }
+          })
+          .catch(() => {});
+      }
     }
     return unsub;
   }, [navigate]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -151,7 +156,11 @@ export default function App() {
           <Route path="/settings" element={<SettingsPage onChange={setSettings} />} />
           <Route
             path="/setup"
-            element={<Navigate to={settings && !settings.keys.length && settings.setup_needed ? "/auth" : "/voice-lab"} replace />}
+            element={
+              settings === null ? null : (
+                <Navigate to={!settings.keys.length && settings.setup_needed ? "/auth" : "/voice-lab"} replace />
+              )
+            }
           />
           <Route path="/projects/:id" element={<ProjectPage />} />
           <Route path="*" element={<Projects settings={settings} />} />

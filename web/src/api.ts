@@ -91,7 +91,7 @@ let mcpReadyPromise: Promise<void> | null = null;
 
 if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
   try {
-    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.9.0" }, {}, { autoResize: true });
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.10.0" }, {}, { autoResize: true });
     app.ontoolinput = (params) => {
       const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
       if (r) routeListeners.forEach((fn) => fn(r));
@@ -197,8 +197,9 @@ export interface HighlightBox {
 export interface StepFrame {
   id: string;
   file: string;
-  phase: "before" | "during" | "result";
+  phase: "before" | "during" | "ff" | "result";
   caption: string;
+  weight?: number;
   highlight: HighlightBox | null;
   zoom_to: HighlightBox | null;
   ff_what: string;
@@ -337,6 +338,25 @@ export interface Render {
   drive_url?: string;
   drive_folder?: string;
   drive_uploaded_at?: number;
+  qa_status?: "pending" | "passed" | "failed";
+  qa_summary?: string;
+  qa_issues?: string[];
+  qa_contact_sheets?: string[];
+  qa_reviewed_at?: number;
+  subtitles_vtt?: string;
+  subtitles_srt?: string;
+}
+
+export interface RenderQaReport {
+  project_id: string;
+  render_index: number;
+  mp4_file: string;
+  qa_status: "pending" | "passed" | "failed";
+  automated_checks_clean: boolean;
+  errors: string[];
+  warnings: string[];
+  span_count: number;
+  contact_sheets: string[];
 }
 
 export interface GDriveFolder {
@@ -521,6 +541,7 @@ export interface Settings {
   output_dir: string;
   default_resolution: Resolution;
   audience: string;
+  thank_you_subtitle?: string;
   fake_gemini: boolean;
 }
 
@@ -703,8 +724,13 @@ export const api = {
 
   putSegments: (id: string, segs: Segment[]) =>
     req<{ project: Project; warnings: string[]; seconds: number }>("PUT", `/api/projects/${id}/segments`, segs),
+  reloadDecks: (id: string) => req<Project>("POST", `/api/projects/${id}/decks/reload`),
   patchSegment: (id: string, sid: string, b: Partial<Segment>) =>
     req<Project>("PATCH", `/api/projects/${id}/segments/${sid}`, b),
+  patchStepFrame: (id: string, sid: string, fid: string, b: Partial<StepFrame>) =>
+    req<Project>("PATCH", `/api/projects/${id}/segments/${sid}/frames/${fid}`, b),
+  deleteStepFrame: (id: string, sid: string, fid: string) =>
+    req<Project>("DELETE", `/api/projects/${id}/segments/${sid}/frames/${fid}`),
   approve: (id: string, approved: boolean) => req<Project>("POST", `/api/projects/${id}/approve`, { approved }),
 
   setWebAuth: setWebAuthReq,
@@ -738,6 +764,13 @@ export const api = {
     ),
   patchRender: (id: string, i: number, b: { drive_file_id?: string; drive_url?: string; drive_folder?: string }) =>
     req<Project>("PATCH", `/api/projects/${id}/renders/${i}`, b),
+  inspectRenderQa: (id: string, i: number) =>
+    req<RenderQaReport>("POST", `/api/projects/${id}/renders/${i}/qa/inspect`),
+  recordRenderQa: (
+    id: string,
+    i: number,
+    b: { status: "passed" | "failed" | "pending"; summary?: string; issues?: string[] },
+  ) => req<Project>("POST", `/api/projects/${id}/renders/${i}/qa/record`, b),
   gdriveStatus: () => req<GDriveStatus>("GET", "/api/gdrive/status"),
 };
 
@@ -746,6 +779,10 @@ export const frameUrl = (pid: string, name: string) => withTokenQuery(`/api/proj
 export const checkUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/checks/${encodeURIComponent(name)}`, true);
 export const videoUrl = (pid: string, i: number) => withTokenQuery(`/api/projects/${pid}/renders/${i}/video`, true);
 export const videoDownloadUrl = (pid: string, i: number) => withTokenQuery(`/api/projects/${pid}/renders/${i}/video?download=1`, true);
+export const subtitlesUrl = (pid: string, i: number, fmt: "vtt" | "srt" = "vtt", download = false) =>
+  withTokenQuery(`/api/projects/${pid}/renders/${i}/subtitles?fmt=${fmt}${download ? "&download=1" : ""}`, true);
+export const qaSheetUrl = (pid: string, i: number, sheetIdx: number) =>
+  withTokenQuery(`/api/projects/${pid}/renders/${i}/qa/sheets/${sheetIdx}`, true);
 
 export const newAction = (op: ActionOp = "click"): Action =>
   ({ op, selector: "", target: "", value: "", seconds: 0, ff: false, what: "", label: "" });

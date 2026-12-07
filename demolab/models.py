@@ -113,8 +113,9 @@ class StepFrame(BaseModel):
     """A 1080p frame captured from Antigravity's built-in browser for a live website step."""
     id: str = Field(default_factory=lambda: new_id("frm_"))
     file: str                                                  # filename under projects/<pid>/frames/
-    phase: Literal["before", "during", "result"] = "during"
+    phase: Literal["before", "during", "ff", "result"] = "during"
     caption: str = ""
+    weight: float = 1.0                                        # relative timing share within phase (e.g. 0.3 vs 0.7)
     highlight: HighlightBox | None = None
     zoom_to: HighlightBox | None = None
     ff_what: str = ""                                          # optional fast-forward banner label
@@ -185,6 +186,14 @@ class Render(BaseModel):
     drive_url: str = ""
     drive_folder: str = ""
     drive_uploaded_at: float = 0
+    qa_status: Literal["pending", "passed", "failed"] = "pending"
+    qa_summary: str = ""
+    qa_issues: list[str] = []
+    qa_contact_sheets: list[str] = []
+    qa_timeline_file: str = ""
+    qa_reviewed_at: float = 0
+    subtitles_vtt: str = ""
+    subtitles_srt: str = ""
 
 
 class Project(BaseModel):

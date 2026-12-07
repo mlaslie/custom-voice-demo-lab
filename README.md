@@ -52,7 +52,7 @@ Export rendered MP4s straight to Google Drive through Antigravity's official **G
 ![Voice Demo Studio — Graphical Google Drive Folder Picker](docs/screenshots/studio-drive-folder-picker.png)
 
 ### 5. Self-Contained Pure-Python PPTX & Vector Slide Engine
-Voice Demo Lab includes a built-in `.pptx` renderer ([`demolab/pptx_render.py`](demolab/pptx_render.py) powered by `python-pptx`, `resvg-py`, `img2pdf`, and `pypdfium2`) that converts PowerPoint decks directly into crisp `1920×1080` (`1080p`) or `3840×2160` (`4K`) PNGs and PDFs without LibreOffice or Keynote:
+Voice Demo Lab includes a built-in `.pptx` renderer ([`demolab/pptx_render.py`](demolab/pptx_render.py) powered by `python-pptx`, `resvg-py`, Pillow, and `pypdfium2`) that converts PowerPoint decks directly into crisp `1920×1080` (`1080p`) or `3840×2160` (`4K`) PNGs and PDFs without LibreOffice or Keynote:
 - Parses DrawingML themes, slide masters/layouts, linear gradients, rounded & vector geometry, `a:tblGrid`-accurate tables, grouped shapes, charts, SmartArt text/diagram fallbacks, and embedded images.
 - Teams that explicitly prefer external conversion via LibreOffice or macOS Keynote can opt in with `DEMOLAB_PPTX_BACKEND=external`.
 
@@ -110,7 +110,8 @@ On first use, Antigravity surfaces the **Voice Demo Studio** pill in chat with a
    - **Replicate Voice (`gemini-3.8-flash-tts`)**: Record right inside Studio using the local OS microphone selector, the live circular HAL 9000 voice meter, a 20s+ calibration sample, and the spoken consent statement — choosing either persistent project storage (`voice_…`) or a 7-day zero-server-retention **stateless key** (`voicekey_…` encrypted in your OS keychain).
    - **Design / Remix Voice (`gemini-3.8-flash-tts`)**: Generate a brand-new custom voice from a natural-language persona prompt, or remix an existing prebuilt/custom `base_voice`.
    - **Pair Existing Voice**: Browse your project's custom voices and over 2,100 standard Gemini catalog voices across 39+ locales.
-3. **Configure defaults** on the **Settings** tab — set your default narrator voice, delivery style, pace, output folder, resolution (`1080p` or `4K`), target audience, and TTS model (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`).
+   - **Default Voice & Delivery (collapsible section on Voice Lab)**: Set your default narrator voice, delivery style, pace, and usage guidance right under **Voice Lab**.
+3. **Configure defaults** on the **Settings** tab — set your output folder, resolution (`1080p` or `4K`), target audience, closing Thank-You subtitle, and TTS model (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`).
 
 ---
 

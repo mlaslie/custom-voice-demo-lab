@@ -252,12 +252,14 @@ def _fit_1080p(img: Image.Image) -> Image.Image:
     target = tw / th
     if abs(ratio - target) < 0.03:
         return rgb.resize((tw, th), Image.LANCZOS)
-    # Sample top-left pixel for subtle neutral pad if viewport had non-16:9 chrome
+    # Scale up or down to fill full target height or width (Image.thumbnail never upscales <1080p!)
     bg = rgb.getpixel((0, 0))
-    fitted = rgb.copy()
-    fitted.thumbnail((tw, th), Image.LANCZOS)
+    scale = min(tw / max(1, rgb.width), th / max(1, rgb.height))
+    nw = max(1, min(tw, int(round(rgb.width * scale))))
+    nh = max(1, min(th, int(round(rgb.height * scale))))
+    fitted = rgb.resize((nw, nh), Image.LANCZOS)
     canvas = Image.new("RGB", (tw, th), bg)
-    canvas.paste(fitted, ((tw - fitted.width) // 2, (th - fitted.height) // 2))
+    canvas.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
     return canvas
 
 
@@ -408,6 +410,60 @@ def record_web_auth(
     return store.mutate(pid, apply)
 
 
+def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
+    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
+        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
+        if idx < 0:
+            raise KeyError(frame_id)
+        cur = seg.frames[idx].model_dump()
+        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
+            if k not in changes:
+                continue
+            val = changes[k]
+            if k == "weight":
+                cur[k] = max(0.1, float(val if val is not None else 1.0))
+            elif k == "ff_elapsed":
+                cur[k] = max(0.0, float(val if val is not None else 0.0))
+            elif k in ("highlight", "zoom_to"):
+                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
+            elif k in ("caption", "ff_what"):
+                cur[k] = str(val or "").strip()
+            else:
+                cur[k] = val
+        seg.frames[idx] = StepFrame.model_validate(cur)
+
+    return store.mutate(pid, apply)
+
+
+def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
+    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
+    frames_dir = store.sub(pid, "frames")
+    removed_file: list[str] = []
+
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
+        target = next((f for f in seg.frames if f.id == frame_id), None)
+        if target is None:
+            raise KeyError(frame_id)
+        removed_file.append(target.file)
+        seg.frames = [f for f in seg.frames if f.id != frame_id]
+        p.checks = [c for c in p.checks if c.segment_id != seg_id]
+        if seg.frames:
+            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
+
+    updated = store.mutate(pid, apply)
+    for fname in removed_file:
+        if fname:
+            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
+    return updated
+
+
 def confirm_web_auth(pid: str, target_account: str = "") -> Project:
     """Confirm the detected browser account/session so live capture and rendering can proceed."""
     cleaned_target = target_account.strip()
@@ -425,6 +481,60 @@ def confirm_web_auth(pid: str, target_account: str = "") -> Project:
         p.has_login = True
 
     return store.mutate(pid, apply)
+
+
+def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
+    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
+        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
+        if idx < 0:
+            raise KeyError(frame_id)
+        cur = seg.frames[idx].model_dump()
+        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
+            if k not in changes:
+                continue
+            val = changes[k]
+            if k == "weight":
+                cur[k] = max(0.1, float(val if val is not None else 1.0))
+            elif k == "ff_elapsed":
+                cur[k] = max(0.0, float(val if val is not None else 0.0))
+            elif k in ("highlight", "zoom_to"):
+                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
+            elif k in ("caption", "ff_what"):
+                cur[k] = str(val or "").strip()
+            else:
+                cur[k] = val
+        seg.frames[idx] = StepFrame.model_validate(cur)
+
+    return store.mutate(pid, apply)
+
+
+def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
+    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
+    frames_dir = store.sub(pid, "frames")
+    removed_file: list[str] = []
+
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
+        target = next((f for f in seg.frames if f.id == frame_id), None)
+        if target is None:
+            raise KeyError(frame_id)
+        removed_file.append(target.file)
+        seg.frames = [f for f in seg.frames if f.id != frame_id]
+        p.checks = [c for c in p.checks if c.segment_id != seg_id]
+        if seg.frames:
+            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
+
+    updated = store.mutate(pid, apply)
+    for fname in removed_file:
+        if fname:
+            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
+    return updated
 
 
 def switch_web_auth(
@@ -489,6 +599,60 @@ def reset_web_auth(pid: str, clear_target: bool = False, notes: str = "Reset in 
     return store.mutate(pid, apply)
 
 
+def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
+    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
+        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
+        if idx < 0:
+            raise KeyError(frame_id)
+        cur = seg.frames[idx].model_dump()
+        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
+            if k not in changes:
+                continue
+            val = changes[k]
+            if k == "weight":
+                cur[k] = max(0.1, float(val if val is not None else 1.0))
+            elif k == "ff_elapsed":
+                cur[k] = max(0.0, float(val if val is not None else 0.0))
+            elif k in ("highlight", "zoom_to"):
+                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
+            elif k in ("caption", "ff_what"):
+                cur[k] = str(val or "").strip()
+            else:
+                cur[k] = val
+        seg.frames[idx] = StepFrame.model_validate(cur)
+
+    return store.mutate(pid, apply)
+
+
+def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
+    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
+    frames_dir = store.sub(pid, "frames")
+    removed_file: list[str] = []
+
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
+        target = next((f for f in seg.frames if f.id == frame_id), None)
+        if target is None:
+            raise KeyError(frame_id)
+        removed_file.append(target.file)
+        seg.frames = [f for f in seg.frames if f.id != frame_id]
+        p.checks = [c for c in p.checks if c.segment_id != seg_id]
+        if seg.frames:
+            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
+
+    updated = store.mutate(pid, apply)
+    for fname in removed_file:
+        if fname:
+            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
+    return updated
+
+
 def record_step_frames(
     pid: str,
     seg_id: str,
@@ -534,15 +698,19 @@ def record_step_frames(
 
         hl = HighlightBox.model_validate(raw["highlight"]) if raw.get("highlight") else None
         zm = HighlightBox.model_validate(raw["zoom_to"]) if raw.get("zoom_to") else None
+        ff_w = str(raw.get("ff_what") or "").strip()
+        raw_phase = str(raw.get("phase") or "").strip()
+        eff_phase = raw_phase or ("ff" if ff_w else "during")
         built.append(
             StepFrame(
                 id=fid,
                 file=out_name,
-                phase=raw.get("phase") or "during",
+                phase=eff_phase,  # type: ignore[arg-type]
                 caption=str(raw.get("caption") or "").strip(),
+                weight=max(0.1, float(raw.get("weight") or 1.0)),
                 highlight=hl,
                 zoom_to=zm,
-                ff_what=str(raw.get("ff_what") or "").strip(),
+                ff_what=ff_w,
                 ff_elapsed=float(raw.get("ff_elapsed") or 0),
             )
         )
@@ -559,6 +727,60 @@ def record_step_frames(
         p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=s.frames[-1].file))
 
     return store.mutate(pid, apply)
+
+
+def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
+    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
+        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
+        if idx < 0:
+            raise KeyError(frame_id)
+        cur = seg.frames[idx].model_dump()
+        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
+            if k not in changes:
+                continue
+            val = changes[k]
+            if k == "weight":
+                cur[k] = max(0.1, float(val if val is not None else 1.0))
+            elif k == "ff_elapsed":
+                cur[k] = max(0.0, float(val if val is not None else 0.0))
+            elif k in ("highlight", "zoom_to"):
+                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
+            elif k in ("caption", "ff_what"):
+                cur[k] = str(val or "").strip()
+            else:
+                cur[k] = val
+        seg.frames[idx] = StepFrame.model_validate(cur)
+
+    return store.mutate(pid, apply)
+
+
+def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
+    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
+    frames_dir = store.sub(pid, "frames")
+    removed_file: list[str] = []
+
+    def apply(p: Project):
+        seg = p.segment(seg_id)
+        if seg.type != "step":
+            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
+        target = next((f for f in seg.frames if f.id == frame_id), None)
+        if target is None:
+            raise KeyError(frame_id)
+        removed_file.append(target.file)
+        seg.frames = [f for f in seg.frames if f.id != frame_id]
+        p.checks = [c for c in p.checks if c.segment_id != seg_id]
+        if seg.frames:
+            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
+
+    updated = store.mutate(pid, apply)
+    for fname in removed_file:
+        if fname:
+            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
+    return updated
 
 
 def _web_auth_blocker(p: Project) -> str:
@@ -631,10 +853,35 @@ def check_readiness(p: Project) -> dict:
             labels = ", ".join(f"{m['title']} ({m['segment_id']})" for m in missing_frames)
             blockers.append(f"Missing captured browser frames (`record_step_frames`) for: {labels}.")
 
+    bad_slides = [
+        f"{s.title or f'Slide segment {i + 1}'} (slide {s.slide})"
+        for i, s in enumerate(p.segments)
+        if s.type == "slide" and (s.slide is None or not 0 <= s.slide < len(p.slides))
+    ]
+    if bad_slides:
+        blockers.append(
+            f"Slide index out of range (project has {len(p.slides)} slides): {', '.join(bad_slides)}."
+        )
+
     if not has_research:
         warnings.append(
             "No grounded research items saved (`save_research`). Ensure every technical claim is backed by docs, blogs, or slides."
         )
+
+    for s in steps:
+        if not s.frames:
+            continue
+        act_f = [f for f in s.frames if f.phase not in ("result", "ff") and not f.ff_what.strip()]
+        ff_f = [f for f in s.frames if f.phase == "ff" or bool(f.ff_what.strip())]
+        if len(act_f) >= 3 and len({round(float(f.weight or 1.0), 2) for f in act_f}) == 1 and len(s.narration.split()) >= 35:
+            warnings.append(
+                f"Step '{s.title or s.id}' has {len(act_f)} unweighted action frames across {len(s.narration.split())} words — "
+                "pass proportional `weight` per frame (matching sentence length) or split into separate `step` segments so visuals stay in sync with narration."
+            )
+        if any(a.ff for a in s.actions) and not ff_f:
+            warnings.append(
+                f"Step '{s.title or s.id}' declares `ff=True` in actions without a fast-forward frame (`phase='ff'` / `ff_what`)."
+            )
 
     return {
         "ready": len(blockers) == 0,
