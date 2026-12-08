@@ -150,27 +150,27 @@ Every script must be rooted in verified technical reality—never guesswork:
 For projects with `step` segments (only once `web_auth.status` is `"authenticated"` or `"not_needed"` and `web_capture_mode` is set to `"live_video"` or `"screenshots"`):
 1. Execute the step choreography in the authenticated built-in browser (Antigravity's `browser` subagent via `send_message` / `invoke_subagent(TypeName="browser", Model="flash", ...)`, or Claude Desktop's built-in side-panel browser):
    - **Mandatory Highlight Rule (BOTH modes)**: Every frame shown while the narrator talks about a specific UI option, input field, button, or output MUST include a tight, accurately positioned `highlight` box (`{"x": ..., "y": ..., "w": ..., "h": ..., "label": "<Exact UI label>"}`). Visually verify each screenshot via `read_file` to place coordinates accurately!
-   - **Mode A — `web_capture_mode="live_video"` (Live Data Entry / Interactive)**:
-     - Show real data entry (typing into inputs, selecting dropdown options, clicking buttons) by attaching either:
-       - `live_entry`: `{"kind": "type"|"select"|"click", "text": "<typed text>", "option": "<selected option>", "target_box": {"x": ..., "y": ..., "w": ..., "h": ..., "label": "..."}}` (renders smooth vector cursor glide, click ripple, progressive live typing / selection HUD, AND spotlight highlight!),
-       - Rapid `during` burst screenshots captured mid-typing / mid-dropdown selection (played with crisp 60 ms transitions), and/or
-       - Real `.mp4`/`.webm` recordings via `clip_path` (composited with the `highlight` box overlaid on every frame).
+   - **Mode A — `web_capture_mode="live_video"` (Live Data Entry / Interactive — REAL Live Capture, NOT Simulated!)**:
+     - **ALWAYS capture genuine live browser interactions** inside the built-in browser by calling `await page.screenshot()` inside your browser script during real keystroke-by-keystroke typing (`for (const ch of text) { await page.keyboard.type(ch); paths.push(await page.screenshot()); }`), real dropdown/option selection (`selectOption(...)` / menu click), and real hover/click transitions (note: Antigravity's browser sandbox caps `page.screenshot()` at 16 shots per script call and writes PNGs to `browser_sandbox/screenshots/`, so chain 2 script calls if typing >14 characters).
+     - Pass the ordered list of real captured PNG paths directly via **`clip_frames: [path1, path2, ...]`** (with `clip_fps`: e.g. `8`–`10` for live typing so characters literally type inside the actual input box and live autocomplete updates in real time, or `1.5`–`2.5` for real dropdown option changes) — OR pass a pre-recorded `.mp4`/`.webm` via `clip_path`. `record_step_frames` automatically encodes `clip_frames` into a crisp 16:9 `.mp4` clip and composites your `highlight` box cleanly on every frame!
+     - Never fake live typing with a static screenshot + simulated `LIVE INPUT` text bar when you can capture real keystrokes directly from the live browser!
    - **Mode B — `web_capture_mode="screenshots"` (Annotated Screenshots)**:
      - Capture clean 16:9 key-state screenshots (`"before"` / `"during"` for action setup, `"ff"` for silent fast-forward loading bridges, `"result"` for completed outputs) with spotlight `highlight` boxes and optional smooth `zoom_to` on every narrated option or result.
    - **Synchronization rule**: Prefer **1 visual beat per `step` segment** so what the narrator describes is 100% visible on screen the entire time. If a `step` includes 2–3 frames in the same phase, set `"weight"` on each frame proportional to the spoken word count describing that screen so transitions never lag behind or jump ahead of the narrator.
-2. Attach each step's screenshots/clips via **`record_step_frames(project_id, segment_id, frames=[...])`** (providing `path`, `image_b64` / `data_url`, or `clip_path`):
+2. Attach each step's screenshots/clips via **`record_step_frames(project_id, segment_id, frames=[...])`** (providing `clip_frames`, `clip_path`, `path`, or `image_b64` / `data_url`):
    ```json
    [
      {
-       "path": "/abs/path/to/step1_input.png",
-       "phase": "before",
-       "caption": "Enter prompt in Prompt Optimizer",
-       "highlight": {"x": 0.14, "y": 0.24, "w": 0.56, "h": 0.22, "label": "Target Prompt"},
-       "live_entry": {
-         "kind": "type",
-         "text": "Summarize this customer support ticket in 3 bullet points.",
-         "target_box": {"x": 0.14, "y": 0.24, "w": 0.56, "h": 0.22, "label": "Target Prompt"}
-       }
+       "clip_frames": [
+         "/abs/path/to/shot_01_focus.png",
+         "/abs/path/to/shot_02_type_G.png",
+         "/abs/path/to/shot_03_type_Go.png",
+         "/abs/path/to/shot_04_type_Google.png"
+       ],
+       "clip_fps": 9,
+       "phase": "during",
+       "caption": "Type query live into search box",
+       "highlight": {"x": 0.338, "y": 0.580, "w": 0.274, "h": 0.054, "label": "Search Input"}
      },
      {
        "path": "/abs/path/to/step1_running.png",

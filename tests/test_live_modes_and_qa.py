@@ -240,6 +240,80 @@ def test_live_video_mode_ingests_and_composes_mp4_clip_with_highlight(tmp_path: 
     assert tl["visual_spans"][0]["has_highlight"] is True
 
 
+def test_live_video_mode_builds_real_clip_from_clip_frames(tmp_path: pathlib.Path):
+    p = store.create(
+        name="Real Live Typing Clip Demo",
+        scenario="website",
+        web_capture_mode="live_video",
+        base_url="https://www.wikipedia.org/",
+    )
+    seg = Segment(
+        id="seg_real_type",
+        type="step",
+        title="Type Query Live",
+        narration="We type Google Cloud Platform character by character directly into the live search input box.",
+        actions=[Action(op="fill", target="Search Input", value="Google Cloud Platform")],
+    )
+    p.segments = [seg]
+    store.save(p)
+
+    burst_paths = [
+        str(_make_png(tmp_path / f"key_{i:02d}.png", (20 + i * 20, 60 + i * 10, 140)))
+        for i in range(6)
+    ]
+    p = agy_browser.record_step_frames(
+        p.id,
+        seg.id,
+        [
+            {
+                "clip_frames": burst_paths,
+                "clip_fps": 8,
+                "phase": "during",
+                "caption": "Live character-by-character typing in search box",
+                "highlight": {"x": 0.33, "y": 0.58, "w": 0.28, "h": 0.06, "label": "Search Input"},
+            }
+        ],
+    )
+    sf = p.segments[0].frames[0]
+    frames_dir = store.sub(p.id, "frames")
+    assert sf.clip.endswith(".mp4")
+    assert (frames_dir / sf.clip).is_file()
+    assert (frames_dir / sf.file).is_file()
+
+    wav = _make_wav(tmp_path / "real_type.wav", 6.5)
+    mp4_out = tmp_path / "real_type_out.mp4"
+    tl: dict = {}
+    secs = compose.compose(
+        [
+            compose.StepSequence(
+                seg_id=seg.id,
+                title=seg.title,
+                frames=p.segments[0].frames,
+                frames_dir=frames_dir,
+                narration_clip=(wav, 6.5),
+                web_capture_mode="live_video",
+            )
+        ],
+        [], [], frames_dir, tmp_path / "work", mp4_out, width=640, height=360, timeline_out=tl,
+    )
+    assert mp4_out.is_file() and secs > 6.5
+    assert tl["visual_spans"][0]["has_live_motion"] is True
+    assert tl["visual_spans"][0]["live_entry_kind"] == "clip"
+    assert tl["visual_spans"][0]["has_highlight"] is True
+
+    store.mutate(
+        p.id,
+        lambda q: q.renders.insert(
+            0, Render(file=str(mp4_out), created_at=1700003000.0, seconds=secs, segments=1, resolution="1080p", width=640, height=360)
+        ),
+    )
+    rep = qa.inspect_render(p.id, render_index=0, timeline=tl, extract_frames=True)
+    assert rep["errors"] == []
+    assert rep["warnings"] == []
+    assert rep["highlight_coverage"] == {"highlighted": 1, "total": 1, "percent": 100.0}
+    assert rep["spans"][0].get("extracted_frame_late")
+
+
 def test_post_render_qa_flags_missing_highlights_mismatches_and_static_live_mode(tmp_path: pathlib.Path):
     p = store.create(
         name="QA Catch Demo",

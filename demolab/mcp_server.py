@@ -1017,17 +1017,20 @@ def record_step_frames(
     append: bool = False,
 ) -> dict:
     """Attach 1+ screenshots and/or live video clips captured from the host's built-in browser to a `step` segment.
-    Each dict in `frames` must include at least one of `path`, `image_b64` / `data_url`, or `clip_path`:
+    Each dict in `frames` must include at least one of `path`, `image_b64` / `data_url`, `clip_path`, or `clip_frames`:
+      - `clip_frames`: RECOMMENDED for `live_video` mode! Ordered list of real browser screenshot PNG paths captured
+        live via `page.screenshot()` during real typing (`page.keyboard.type`), dropdown selection, or UI clicks (with
+        optional `clip_fps`, default `8.0`). Automatically assembled into a smooth 16:9 `.mp4` clip showing genuine
+        live UI data entry (zero simulated overlays!) with `highlight` composited cleanly on every frame.
+      - `clip_path` / `video_path`: optional pre-recorded local `.mp4`/`.webm` screen recording clip for `live_video` mode
       - `path`: absolute path to a local screenshot PNG/JPEG file
       - `image_b64` / `data_url`: raw base64 string or `data:image/...;base64,...` data URL when screenshots are in memory
-      - `clip_path` / `video_path`: optional local `.mp4`/`.webm` screen recording clip for `live_video` mode (played with `highlight` composited on top!)
       - `phase`: `"before"` | `"during"` | `"ff"` | `"result"` (`before`/`during` play cleanly during `narration`;
         `ff` plays as a silent fast-forward bridge right after `narration`; `result` plays during `after_narration`)
       - `caption`: short description shown in Studio
       - `weight`: optional relative timing share within a phase (e.g. `0.25` vs `0.75` to match spoken sentence length)
       - `highlight`: REQUIRED on every narrated option, input, or output (`{"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.2, "label": "Enabled status"}` — 0..1 normalized or 1920x1080 px)
-      - `live_entry`: optional live interaction animation for `live_video` mode:
-        `{"kind": "type"|"select"|"click"|"hover"|"scroll", "text": "Typed prompt text", "option": "Selected Option", "target_box": {...}, "cursor_from": [0.2, 0.7]}`
+      - `live_entry`: optional subtle cursor/click fallback when a real live browser frame sequence cannot be captured
       - `zoom_to`: optional `{"x": ..., "y": ..., "w": ..., "h": ...}` for smooth camera zoom-in
       - `ff_what` / `ff_elapsed`: optional silent fast-forward banner text & simulated wait seconds (e.g. `25`)."""
     p_cur = client.call("GET", f"/api/projects/{project_id}")

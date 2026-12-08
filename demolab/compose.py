@@ -533,12 +533,28 @@ def compose(
     def prepare_step_base(sf: StepFrame, sdir: pathlib.Path) -> pathlib.Path:
         nonlocal nstep
         hl_sig = sf.highlight.model_dump_json() if sf.highlight else ""
-        cache_k = (str(sdir), sf.file, hl_sig)
+        cache_k = (str(sdir), sf.clip or sf.file, hl_sig)
         if cache_k in step_bases and step_bases[cache_k].exists():
             return step_bases[cache_k]
-        raw_p = sdir / sf.file
-        with Image.open(raw_p) as opened:
-            im = opened.convert("RGB").resize((width, height), Image.LANCZOS)
+        clip_p = (sdir / sf.clip) if sf.clip else None
+        if clip_p is not None and clip_p.is_file():
+            nstep += 1
+            first_raw = work / f"clipfirst{nstep:05d}.png"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(clip_p),
+                    "-frames:v", "1",
+                    str(first_raw),
+                ],
+                check=True,
+            )
+            with Image.open(first_raw) as opened:
+                im = opened.convert("RGB").resize((width, height), Image.LANCZOS)
+        else:
+            raw_p = sdir / sf.file
+            with Image.open(raw_p) as opened:
+                im = opened.convert("RGB").resize((width, height), Image.LANCZOS)
         if sf.highlight:
             im = apply_highlight(im, sf.highlight)
         nstep += 1
@@ -576,15 +592,27 @@ def compose(
 
         last_emitted = bases[0]
         for idx, (sf, base_jpg, w_i) in enumerate(zip(sfs, bases, weights)):
+            clip_file = (sdir / sf.clip) if sf.clip else None
+            clip_frames: list[pathlib.Path] = []
+            if not render_ff and clip_file is not None and clip_file.is_file():
+                nstep += 1
+                clip_frames = _extract_clip_frames(
+                    clip_file,
+                    work / f"clip_{nstep:05d}",
+                    width,
+                    height,
+                    sf.highlight,
+                    fps=FF_FPS,
+                )
+
             if idx > 0:
-                crossfade(last_emitted, base_jpg, xfade_dur)
+                crossfade(last_emitted, clip_frames[0] if clip_frames else base_jpg, xfade_dur)
             t0 = T
             if render_ff:
                 dur = ff_out_len(sf.ff_elapsed or 25.0)
             else:
                 dur = usable * (w_i / w_sum)
 
-            clip_file = (sdir / sf.clip) if sf.clip else None
             used_clip = False
             used_live_entry = False
 
@@ -602,33 +630,20 @@ def compose(
                     banner(im_k, (k + 0.5) * step_dt * speed, ff_label, speed).save(g, quality=92)
                     add(g, step_dt)
                     last_emitted = g
-            elif clip_file is not None and clip_file.is_file():
-                nstep += 1
-                clip_frames = _extract_clip_frames(
-                    clip_file,
-                    work / f"clip_{nstep:05d}",
-                    width,
-                    height,
-                    sf.highlight,
-                    fps=FF_FPS,
-                )
-                if clip_frames:
-                    used_clip = True
-                    natural_dur = len(clip_frames) / FF_FPS
-                    if natural_dur <= dur:
-                        frame_dt = 1.0 / FF_FPS
-                        for cf in clip_frames[:-1]:
-                            add(cf, frame_dt)
-                        rem = max(frame_dt, dur - frame_dt * (len(clip_frames) - 1))
-                        add(clip_frames[-1], rem)
-                    else:
-                        frame_dt = dur / len(clip_frames)
-                        for cf in clip_frames:
-                            add(cf, frame_dt)
-                    last_emitted = clip_frames[-1]
+            elif clip_frames:
+                used_clip = True
+                natural_dur = len(clip_frames) / FF_FPS
+                if natural_dur <= dur:
+                    frame_dt = 1.0 / FF_FPS
+                    for cf in clip_frames[:-1]:
+                        add(cf, frame_dt)
+                    rem = max(frame_dt, dur - frame_dt * (len(clip_frames) - 1))
+                    add(clip_frames[-1], rem)
                 else:
-                    add(base_jpg, dur)
-                    last_emitted = base_jpg
+                    frame_dt = dur / len(clip_frames)
+                    for cf in clip_frames:
+                        add(cf, frame_dt)
+                last_emitted = clip_frames[-1]
             elif sf.live_entry is not None:
                 used_live_entry = True
                 n = max(6, min(150, round(dur * FF_FPS)))

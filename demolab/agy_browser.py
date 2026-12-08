@@ -16,6 +16,7 @@ import io
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.parse
 
@@ -414,6 +415,57 @@ def record_web_auth(
     return store.mutate(pid, apply)
 
 
+def _assemble_clip_from_frames(
+    frame_paths: list[pathlib.Path],
+    out_mp4: pathlib.Path,
+    out_poster_png: pathlib.Path,
+    fps: float = 8.0,
+) -> None:
+    """Assemble an ordered sequence of real live browser screenshots into a smooth 16:9 MP4 clip."""
+    eff_fps = max(0.5, min(30.0, float(fps or 8.0)))
+    step_dt = 1.0 / eff_fps
+    with tempfile.TemporaryDirectory(prefix="demolab_burst_") as td:
+        tmp_dir = pathlib.Path(td)
+        norm_files: list[pathlib.Path] = []
+        for idx, src in enumerate(frame_paths, start=1):
+            dst = tmp_dir / f"f_{idx:05d}.png"
+            with Image.open(src) as im:
+                _fit_1080p(im).save(dst, format="PNG")
+            norm_files.append(dst)
+
+        # Save the final settled frame as the crisp poster preview PNG
+        shutil.copy2(norm_files[-1], out_poster_png)
+
+        def _q(p: pathlib.Path) -> str:
+            return str(p).replace("'", "'\\''")
+
+        lines = ["ffconcat version 1.0"]
+        for idx, nf in enumerate(norm_files):
+            if idx == 0:
+                dur = max(step_dt, 0.25)
+            elif idx == len(norm_files) - 1:
+                dur = max(step_dt, 0.65)
+            else:
+                dur = step_dt
+            lines.append(f"file '{_q(nf)}'")
+            lines.append(f"duration {dur:.4f}")
+        lines.append(f"file '{_q(norm_files[-1])}'")
+        concat_txt = tmp_dir / "concat.txt"
+        concat_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+                "-fps_mode", "cfr", "-r", "15",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                str(out_mp4),
+            ],
+            check=True,
+        )
+
+
 def _extract_clip_poster(clip_file: pathlib.Path, out_png: pathlib.Path) -> None:
     """Extract a crisp 16:9 poster frame from a live video clip using ffmpeg."""
     tmp = out_png.with_suffix(".raw.png")
@@ -537,16 +589,38 @@ def record_step_frames(
         raw_b64 = str(raw.get("image_b64") or raw.get("data_url") or raw.get("screenshot_b64") or "").strip()
         src_str = str(raw.get("path") or raw.get("file") or "").strip()
         clip_str = str(raw.get("clip_path") or raw.get("video_path") or raw.get("clip") or "").strip()
-        if not raw_b64 and not src_str and not clip_str:
+        raw_clip_frames = raw.get("clip_frames") or []
+        if not isinstance(raw_clip_frames, list):
+            raise ValueError(f"Frame {offset + 1}: `clip_frames` must be a list of image file paths.")
+        if not raw_b64 and not src_str and not clip_str and not raw_clip_frames:
             raise ValueError(
-                f"Frame {offset + 1} is missing `path`, `image_b64` / `data_url`, or `clip_path`."
+                f"Frame {offset + 1} is missing `path`, `image_b64` / `data_url`, `clip_path`, or `clip_frames`."
             )
 
         fid = new_id("frm_")
         out_name = f"{seg_id}_{start_idx + offset + 1:02d}_{fid[-6:]}.png"
         clip_name = ""
 
-        if clip_str:
+        if raw_clip_frames:
+            resolved_burst: list[pathlib.Path] = []
+            for item in raw_clip_frames:
+                p_str = str(item.get("path") if isinstance(item, dict) else item or "").strip()
+                if not p_str:
+                    continue
+                fp = pathlib.Path(p_str).expanduser()
+                if not fp.is_file():
+                    cand = frames_dir / fp.name
+                    if cand.is_file():
+                        fp = cand
+                    else:
+                        raise FileNotFoundError(f"Burst frame file not found: {fp}")
+                resolved_burst.append(fp)
+            if not resolved_burst:
+                raise ValueError(f"Frame {offset + 1}: `clip_frames` contained no valid image paths.")
+            clip_name = f"{seg_id}_{start_idx + offset + 1:02d}_{fid[-6:]}.mp4"
+            clip_fps = float(raw.get("clip_fps") or 8.0)
+            _assemble_clip_from_frames(resolved_burst, frames_dir / clip_name, frames_dir / out_name, fps=clip_fps)
+        elif clip_str:
             csrc = pathlib.Path(clip_str).expanduser()
             if not csrc.is_file():
                 cand = frames_dir / csrc.name
@@ -573,7 +647,7 @@ def record_step_frames(
                     raise FileNotFoundError(f"Screenshot file not found: {src}")
             with Image.open(src) as im:
                 _fit_1080p(im).save(frames_dir / out_name, format="PNG")
-        elif clip_name:
+        elif clip_name and not (frames_dir / out_name).is_file():
             _extract_clip_poster(frames_dir / clip_name, frames_dir / out_name)
 
         hl = HighlightBox.model_validate(raw["highlight"]) if raw.get("highlight") else None
