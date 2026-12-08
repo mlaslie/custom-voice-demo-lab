@@ -1,10 +1,10 @@
 import { App as McpExtApp, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 
-export type Scenario = "slides" | "website" | "hybrid";
+export type Scenario = "slides" | "website" | "terminal" | "hybrid";
 export type WebCaptureMode = "" | "live_video" | "screenshots";
 export type LiveEntryKind = "type" | "select" | "click" | "hover" | "scroll";
 export type Resolution = "1080p" | "4k";
-export type SegType = "card" | "slide" | "step";
+export type SegType = "card" | "slide" | "step" | "terminal";
 export type ActionOp =
   | "goto" | "click" | "fill" | "press" | "hover" | "scroll" | "wait" | "wait_for" | "highlight" | "unhighlight" | "verify";
 
@@ -93,7 +93,7 @@ let mcpReadyPromise: Promise<void> | null = null;
 
 if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
   try {
-    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.11.0" }, {}, { autoResize: true });
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.12.0" }, {}, { autoResize: true });
     app.ontoolinput = (params) => {
       const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
       if (r) routeListeners.forEach((fn) => fn(r));
@@ -218,6 +218,47 @@ export interface StepFrame {
   ff_elapsed: number;
 }
 
+export interface TerminalHighlight {
+  lines: number[];
+  pattern: string;
+  label: string;
+}
+
+export interface TerminalBlock {
+  command: string;
+  output: string;
+  prompt: string;
+  cwd: string;
+  window_title: string;
+  lang: string;
+  exit_code: number;
+  type_command: boolean;
+  highlights: TerminalHighlight[];
+}
+
+export interface LanguageSpec {
+  code: string;
+  iso639_2: string;
+  name: string;
+  native_name: string;
+  thank_you_title: string;
+  thank_you_sub: string;
+}
+
+export interface LocalizedScript {
+  language: string;
+  language_name: string;
+  segments: Record<string, {
+    segment_id: string;
+    title: string;
+    narration: string;
+    after_narration: string;
+  }>;
+  thank_you_title: string;
+  thank_you_sub: string;
+  updated_at: number;
+}
+
 export interface Segment {
   id: string;
   type: SegType;
@@ -231,6 +272,7 @@ export interface Segment {
   actions_at: "during" | "after";
   after_narration: string;
   frames: StepFrame[];
+  terminal?: TerminalBlock | null;
   citations: string[];
   notes: string;
   approved: boolean;
@@ -349,6 +391,8 @@ export interface Render {
   resolution?: Resolution;
   width?: number;
   height?: number;
+  language?: string;
+  language_name?: string;
   drive_file_id?: string;
   drive_url?: string;
   drive_folder?: string;
@@ -407,6 +451,7 @@ export interface Project {
   id: string;
   name: string;
   scenario: Scenario;
+  language?: string;
   web_capture_mode?: WebCaptureMode;
   base_url: string;
   goal: string;
@@ -424,6 +469,7 @@ export interface Project {
   web_auth: WebAuth;
   segments: Segment[];
   slides: string[];
+  localizations?: Record<string, LocalizedScript>;
   script_approved: boolean;
   has_login: boolean;
   archived?: boolean;
@@ -442,6 +488,8 @@ export interface ProjectSummary {
   id: string;
   name: string;
   scenario: Scenario;
+  language?: string;
+  localizations?: string[];
   web_capture_mode?: WebCaptureMode;
   base_url: string;
   goal: string;
@@ -773,8 +821,21 @@ export const api = {
     req<Project>("DELETE", `/api/projects/${id}/login${clearTarget ? "?clear_target=true" : ""}`),
   readiness: (id: string) => req<Readiness>("GET", `/api/projects/${id}/readiness`),
 
-  render: (id: string, force = false, resolution: "" | Resolution = "") =>
-    req<Job>("POST", `/api/projects/${id}/render`, { force, resolution }),
+  languages: () => req<LanguageSpec[]>("GET", "/api/languages"),
+  translateProject: (id: string, language: string) =>
+    req<Project>("POST", `/api/projects/${id}/localizations/translate`, { language }),
+  deleteLocalization: (id: string, lang: string) =>
+    req<Project>("DELETE", `/api/projects/${id}/localizations/${encodeURIComponent(lang)}`),
+  runTerminalSegment: (id: string, sid: string, opts: { command?: string; cwd?: string; timeout?: number } = {}) =>
+    req<Project>("POST", `/api/projects/${id}/segments/${sid}/terminal/run`, opts),
+
+  render: (
+    id: string,
+    force = false,
+    resolution: "" | Resolution = "",
+    language = "",
+    auto_translate = false,
+  ) => req<Job>("POST", `/api/projects/${id}/render`, { force, resolution, language, auto_translate }),
   jobs: (id: string) => req<Job[]>("GET", `/api/projects/${id}/jobs`),
   job: (jid: string) => req<Job>("GET", `/api/jobs/${jid}`),
   reveal: (id: string, i: number, downloaded = false) =>
@@ -827,6 +888,9 @@ export const newSegment = (type: SegType): Segment => ({
   actions_at: "during",
   after_narration: "",
   frames: [],
+  terminal: type === "terminal"
+    ? { command: "", output: "", prompt: "$", cwd: "", window_title: "", lang: "bash", exit_code: 0, type_command: true, highlights: [] }
+    : null,
   citations: [],
   notes: "",
   approved: false,

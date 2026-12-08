@@ -20,7 +20,7 @@ import time
 
 from PIL import Image, ImageDraw
 
-from . import store
+from . import localize, store, subtitles
 from .compose import FONTS_B, FONTS_R, _font
 from .models import Project
 
@@ -342,18 +342,23 @@ def inspect_render(
                 f"MP4 duration ({probe['duration']:.1f}s) differs from composed timeline ({tl_secs:.1f}s)."
             )
 
-    seg_map = {s.id: s for s in p.segments}
+    render_lang = (r.language or p.language or "en").strip().lower()
+    if render_lang != (p.language or "en").strip().lower() and render_lang in p.localizations:
+        active_segs, _, _, _ = localize.localized_segments(p, render_lang)
+    else:
+        active_segs = list(p.segments)
+    seg_map = {s.id: s for s in active_segs}
     audio_spans = timeline.get("audio_spans") or []
     visual_spans = timeline.get("visual_spans") or []
 
-    # Enrich audio spans with text & WPM checks
+    # Enrich audio spans with text & WPM checks (CJK-aware)
     enriched_audio: list[dict] = []
     for a in audio_spans:
         seg = seg_map.get(a.get("segment_id", ""))
         txt = ""
         if seg is not None:
             txt = seg.after_narration if a.get("kind") == "after_narration" else seg.narration
-        wc = len(txt.split())
+        wc = subtitles.effective_word_count(txt)
         dur = max(0.01, float(a.get("duration") or 0.0))
         wpm = round((wc / dur) * 60.0) if wc else 0
         if wc >= 10 and (wpm < 85 or wpm > 215):

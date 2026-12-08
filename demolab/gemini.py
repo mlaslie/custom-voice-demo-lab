@@ -207,7 +207,8 @@ def synth(
     """Write a 24 kHz mono 16-bit WAV of `text` in `voice`; returns its duration in seconds."""
     out.parent.mkdir(parents=True, exist_ok=True)
     if config.fake_gemini():
-        secs = max(1.0, len(text.split()) / 2.6)   # ~156 wpm of silence
+        from . import subtitles
+        secs = max(1.0, subtitles.effective_word_count(text) / 2.6)   # ~156 wpm of silence (CJK-aware)
         _write_pcm(out, b"\0\0" * int(secs * SR))
         return secs
     clean_voice = (voice or "").strip()
@@ -698,3 +699,62 @@ def delete_custom_voice(key: config.AuthTarget | str, voice_id: str) -> None:
         if status != 404 and "404" not in str(e):
             raise _format_error(e, target, location="global") from e
     invalidate_voices_cache(target)
+
+
+def translate_script_payload(
+    payload: dict,
+    target_language_name: str,
+    target_language_code: str,
+    key: config.AuthTarget | str | None = None,
+    model: str = "gemini-2.5-flash",
+) -> dict:
+    """Translate a structured demo script JSON payload into `target_language_name` for spoken Gemini TTS dubbing."""
+    if config.fake_gemini():
+        tag = target_language_code.upper()
+
+        def _fake(val):
+            if isinstance(val, str):
+                return f"[{tag}] {val}" if val.strip() else ""
+            if isinstance(val, list):
+                return [_fake(x) for x in val]
+            if isinstance(val, dict):
+                return {k: (v if k == "segment_id" else _fake(v)) for k, v in val.items()}
+            return val
+
+        return _fake(payload)
+
+    target = coerce_auth(key)
+    prompt = (
+        f"You are a professional technical video localization specialist translating a product demo script into "
+        f"{target_language_name} ({target_language_code}) for spoken narration by Gemini TTS.\n"
+        "Rules:\n"
+        "1. Preserve the EXACT JSON structure, keys, and `segment_id` values.\n"
+        "2. Translate all non-empty human-facing strings (`title`, `kicker`, `sub`, `bullets`, `narration`, "
+        "`after_narration`, `ff_what` values, `highlight_labels` values, `thank_you_title`, `thank_you_sub`) into "
+        f"natural, idiomatic {target_language_name} written for the ear.\n"
+        "3. Keep proper product/brand/API names (e.g. Google Cloud, Agent Platform, Gemini, Cloud Run, Kubernetes, "
+        "BigQuery, FHIR) accurate; do NOT insert markdown, bullet symbols, backticks, or raw URLs into narration.\n"
+        "4. Return ONLY valid JSON matching the input schema.\n\n"
+        f"Input JSON:\n{json.dumps(payload, ensure_ascii=False)}"
+    )
+    loc_override = "global" if target.provider == "agent_platform" else None
+    try:
+        client = _build_client(target, location_override=loc_override, timeout=120.0)
+        resp = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        )
+        raw_txt = (getattr(resp, "text", None) or "").strip()
+        if not raw_txt:
+            raise GeminiError("Gemini translation returned an empty response.")
+        if raw_txt.startswith("```"):
+            raw_txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt, flags=re.I)
+        parsed = json.loads(raw_txt)
+        if not isinstance(parsed, dict):
+            raise GeminiError("Gemini translation did not return a JSON object.")
+        return parsed
+    except GeminiError:
+        raise
+    except Exception as e:
+        raise _format_error(e, target, model=model, location=loc_override or target.location or "global") from e

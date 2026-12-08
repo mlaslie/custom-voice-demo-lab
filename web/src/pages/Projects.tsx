@@ -45,9 +45,10 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import DriveFolderModal, { type DriveDestination } from "../components/DriveFolderModal";
 import { Alert, Badge, Button, Empty, Field } from "../components/ui";
 
-const SCENARIO_BADGE: Record<Scenario, { label: string; tone: "blue" | "amber" | "violet" }> = {
+const SCENARIO_BADGE: Record<Scenario, { label: string; tone: "blue" | "amber" | "violet" | "green" }> = {
   slides: { label: "Slides", tone: "blue" },
   website: { label: "Live Web", tone: "amber" },
+  terminal: { label: "Terminal", tone: "green" },
   hybrid: { label: "Hybrid", tone: "violet" },
 };
 

@@ -182,7 +182,11 @@ def card_key(c: dict) -> str:
     return hashlib.sha1(sig.encode()).hexdigest()[:12]
 
 
-_THANK_YOU_RE = re.compile(r"\bthank\s*you\b|\bthanks\b", re.I)
+_THANK_YOU_RE = re.compile(
+    r"\bthank\s*you\b|\bthanks\b|\bgracias\b|\bmerci\b|\bvielen\s+dank\b|\bdanke\b|"
+    r"\bobrigad[oa]\b|\bgrazie\b|\bbedankt\b|\bdziękujemy\b|ありがとう|谢谢|감사",
+    re.I,
+)
 
 
 def is_thank_you_segment(seg) -> bool:
@@ -200,11 +204,12 @@ def is_thank_you_segment(seg) -> bool:
     return bool(_THANK_YOU_RE.search(title) or _THANK_YOU_RE.search(kicker))
 
 
-def thank_you_card(project_name: str = "", sub: str = "Thanks for watching.") -> dict:
+def thank_you_card(project_name: str = "", sub: str = "Thanks for watching.", title: str = "Thank you") -> dict:
     """Default Google-styled closing Thank You card appended whenever a script doesn't end with one."""
+    clean_title = (title or "").strip() or "Thank you"
     clean_sub = (sub or "").strip() or "Thanks for watching."
     return {
-        "title": "Thank you",
+        "title": clean_title,
         "kicker": (project_name or "").strip()[:64],
         "sub": clean_sub,
         "bullets": [],

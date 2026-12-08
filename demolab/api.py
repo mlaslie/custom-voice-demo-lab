@@ -15,7 +15,22 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from . import __version__, agy_browser, audio_input, config, gdrive_store, gemini, jobs, pipeline, qa, script, sources, store
+from . import (
+    __version__,
+    agy_browser,
+    audio_input,
+    config,
+    gdrive_store,
+    gemini,
+    jobs,
+    localize,
+    pipeline,
+    qa,
+    script,
+    sources,
+    store,
+    terminal,
+)
 from .models import (
     Project,
     ProjectResolution,
@@ -591,6 +606,7 @@ def stop_audio_capture():
 class ProjectIn(BaseModel):
     name: str
     scenario: Scenario | None = None
+    language: str = "en"
     web_capture_mode: str = ""
     base_url: str = ""
     goal: str = ""
@@ -627,6 +643,7 @@ def list_projects(status: ProjectFilterStatus = "all"):
                 "id",
                 "name",
                 "scenario",
+                "language",
                 "web_capture_mode",
                 "base_url",
                 "goal",
@@ -641,6 +658,7 @@ def list_projects(status: ProjectFilterStatus = "all"):
         | {
             "segments": len(p.segments),
             "renders": len(p.renders),
+            "localizations": sorted(p.localizations.keys()),
             "renders_detail": [
                 {
                     "index": idx,
@@ -651,6 +669,8 @@ def list_projects(status: ProjectFilterStatus = "all"):
                     "resolution": r.resolution,
                     "width": r.width,
                     "height": r.height,
+                    "language": r.language,
+                    "language_name": r.language_name,
                     "drive_file_id": r.drive_file_id,
                     "drive_url": r.drive_url,
                     "drive_folder": r.drive_folder,
@@ -725,6 +745,7 @@ def bulk_projects(b: BulkProjectsIn):
 def create_project(b: ProjectIn):
     data = b.model_dump(exclude_none=True)
     target_acct = str(data.pop("target_account", "") or "").strip()
+    data["language"] = localize.normalize_language(data.get("language") or "en").code
     data["web_capture_mode"] = normalize_web_capture_mode(data.get("web_capture_mode"))
     if "scenario" not in data:
         data["scenario"] = "website" if b.base_url.strip() else "slides"
@@ -741,6 +762,7 @@ def get_project(pid: str) -> Project:
 class ProjectPatch(BaseModel):
     name: str | None = None
     scenario: Scenario | None = None
+    language: str | None = None
     web_capture_mode: str | None = None
     base_url: str | None = None
     goal: str | None = None
@@ -759,6 +781,8 @@ class ProjectPatch(BaseModel):
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, b: ProjectPatch):
     changes = b.model_dump(exclude_none=True)
+    if "language" in changes:
+        changes["language"] = localize.normalize_language(changes["language"]).code
     if "web_capture_mode" in changes:
         changes["web_capture_mode"] = normalize_web_capture_mode(changes["web_capture_mode"])
     if changes.get("speed"):              # 0 = use the voice profile's speed
@@ -1040,17 +1064,78 @@ def project_readiness(pid: str):
     return agy_browser.check_readiness(store.get(pid))
 
 
+# ---- multi-language localization & terminal runner ----------------------------------------------
+
+@app.get("/api/languages")
+def list_supported_languages():
+    return localize.list_languages()
+
+
+class TranslateIn(BaseModel):
+    language: str
+
+
+@app.post("/api/projects/{pid}/localizations/translate")
+def translate_project_endpoint(pid: str, b: TranslateIn):
+    return localize.translate_project(pid, b.language)
+
+
+class LocalizationPutIn(BaseModel):
+    segments: list[dict] | dict[str, dict]
+    thank_you_title: str = ""
+    thank_you_sub: str = ""
+
+
+@app.put("/api/projects/{pid}/localizations/{lang}")
+def save_localization_endpoint(pid: str, lang: str, b: LocalizationPutIn):
+    return localize.save_localization(
+        pid,
+        lang,
+        b.segments,
+        thank_you_title=b.thank_you_title,
+        thank_you_sub=b.thank_you_sub,
+    )
+
+
+@app.delete("/api/projects/{pid}/localizations/{lang}")
+def delete_localization_endpoint(pid: str, lang: str):
+    return localize.delete_localization(pid, lang)
+
+
+class TerminalRunIn(BaseModel):
+    command: str = ""
+    cwd: str = ""
+    timeout: float = 30.0
+
+
+@app.post("/api/projects/{pid}/segments/{sid}/terminal/run")
+def run_terminal_segment_endpoint(pid: str, sid: str, b: TerminalRunIn = Body(default=TerminalRunIn())):
+    return terminal.run_terminal_command(pid, sid, command=b.command, cwd=b.cwd, timeout=b.timeout)
+
+
 # ---- render -------------------------------------------------------------------------------------
 
 class RenderIn(BaseModel):
     force: bool = False
     resolution: ProjectResolution = ""
+    language: str = ""
+    auto_translate: bool = False
 
 
 @app.post("/api/projects/{pid}/render")
 def render(pid: str, b: RenderIn = Body(default=RenderIn())):
     store.get(pid)
-    return jobs.start(pid, "render", pipeline.render, pid, b.force, False, b.resolution).public()
+    return jobs.start(
+        pid,
+        "render",
+        pipeline.render,
+        pid,
+        b.force,
+        False,
+        b.resolution,
+        b.language,
+        b.auto_translate,
+    ).public()
 
 
 @app.get("/api/projects/{pid}/jobs")

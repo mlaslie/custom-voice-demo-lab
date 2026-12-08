@@ -43,7 +43,8 @@ UI buttons, or URLs that were not verified.
   - `switching_account`: running tiered logout/switch (`idp_account_chooser` vs `origin_storage_wipe`) before
     re-verifying the new session.
   - `authenticated` / `not_needed`: session verified and ready for live `step` frame capture & rendering.
-- `hybrid`: Combines title cards, slide segments, and live website `step` segments in one cohesive video.
+- `terminal` (Scenario 4): Live CLI / developer code walkthrough (`gcloud`, `agents-cli`, `pytest`, `curl`, JSON/YAML/Python) rendered in a dark 1080p/4K terminal window with real character-by-character command typing, syntax-highlighted output, and spotlight callout boxes on key output lines.
+- `hybrid`: Combines title cards, slide segments, live website `step` segments, and `terminal` segments in one cohesive video.
 
 ## 3. Segment Format (`write_script`)
 Pass `write_script` a JSON list of segments in playing order. Each segment is one of:
@@ -86,6 +87,28 @@ Pass `write_script` a JSON list of segments in playing order. Each segment is on
     "after_narration": "Spoken while showing the `result` frame(s): how the screen confirms success.",
     "citations": ["Cloud Healthcare API Docs"],
     "notes": "Reviewer note (not spoken)"
+  }
+  ```
+
+- `terminal` — Live CLI / code walkthrough rendered with character-by-character typing, syntax highlighting, and output spotlight callouts:
+  ```json
+  {
+    "type": "terminal",
+    "title": "Deploy Cloud Run Service",
+    "narration": "We run gcloud run deploy to build and ship our containerized API.",
+    "terminal": {
+      "command": "gcloud run deploy billing-api --region us-central1 --source .",
+      "output": "Building using Buildpacks...\nService [billing-api] revision [billing-api-00001] has been deployed.\nService URL: https://billing-api-xyz.a.run.app",
+      "lang": "bash",
+      "cwd": "~/billing-api",
+      "exit_code": 0,
+      "type_command": true,
+      "highlights": [
+        {"pattern": "Service URL:", "label": "Live HTTPS Endpoint"}
+      ]
+    },
+    "after_narration": "Notice the highlighted Service URL confirming our live HTTPS endpoint is ready.",
+    "citations": ["Cloud Run Deploy Docs"]
   }
   ```
 
@@ -182,6 +205,10 @@ def validate(raw: list[dict], p: Project) -> tuple[list[Segment], list[str], lis
             for a in s.actions:
                 if a.op in ("click", "fill", "hover", "highlight") and not a.selector:
                     errors.append(f"{where}: a {a.op} action needs a selector or target")
+        elif s.type == "terminal":
+            s.actions = []
+            if s.terminal is None or (not s.terminal.command.strip() and not s.terminal.output.strip()):
+                errors.append(f"{where}: terminal segments need `terminal.command` and/or `terminal.output`")
         else:
             s.actions = []
         if not s.narration.strip() and s.type != "step":

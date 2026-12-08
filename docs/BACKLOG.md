@@ -41,6 +41,20 @@ Tracked backlog for end-to-end bug fixes, Studio UI parity enhancements, automat
 
 ---
 
-## Future Milestone (Phase 2 R&D)
+## Completed — `v0.11.0` Dual Live Website Modes & Enhanced Visual QA
 
-- [ ] **ENH-06** *(Future R&D)*: Live WebM Browser Micro-Clip & Animated Cursor Capture — support short live browser video captures (or synthesized cursor travel, click ripples, and smooth scroll transitions from `step.actions`) alongside static spotlight frames for high-motion UI flows.
+- [x] **ENH-06**: Dual Live Website Demo Modes (`live_video` with real frame-by-frame `clip_frames` browser typing/dropdown capture & `screenshots` annotated mode), mandatory highlight callouts across both modes, interactive mode selection, and automatic post-render visual QA gate with two-point live contact sheets.
+
+---
+
+## Wave 4 — `v0.12.0` Reliability, Multi-Language Dubbing & Terminal Walkthroughs *(Completed)*
+
+- [x] **ENH-07** *(High)*: **Automatic TTS Runaway Guard & Auto-Retry** — Add a duration-vs-word-count (and CJK-aware) anomaly guard inside `pipeline.narrate()` and `pipeline.preview()` that automatically detects runaway/truncated Gemini TTS audio clips (including stale anomalous cache hits), unlinks the defective WAV, and retries synthesis up to 3 times before failing cleanly so renders never stall or produce 7-minute silent glitches.
+- [x] **ENH-08** *(High)*: **Multi-Language Dubbing & Localized Captions** — Translate an approved project script into target languages (Spanish, French, German, Japanese, Portuguese, Italian, Chinese, Korean, etc.) via Gemini or agent-supplied translations, re-voice using the user's same custom replicated Gemini 3.8 Flash TTS voice (preserving speaker identity), render localized MP4s with ISO 639-2 tagged soft `mov_text` subtitles, generate localized `.vtt`/`.srt` tracks (with CJK-safe wrapping), and run localized post-render QA.
+- [x] **ENH-09** *(High)*: **Terminal / Code Walkthrough Mode (`scenario="terminal"` + `segment.type="terminal"`)** — Support standalone developer CLI demos and hybrid slide/web/terminal demos with real command execution & output capture (`run_terminal_step`), live character-by-character command typing, syntax-highlighted commands & output (`bash`, `json`, `yaml`, `python`, `diff`), and spotlight callouts on key output lines (by line number or regex/substring pattern) verified by post-render visual QA.
+
+---
+
+## Wave 5 — `v0.13.0` Brand Templates & Watermarks *(Planned)*
+
+- [ ] **ENH-10** *(Planned)*: **Custom Brand Themes & Watermarks (from `.pptx` or Google Slides Template)** — Allow users to provide either a local `.pptx` deck or a Google Slides URL/ID as a brand template (automatically extracting primary/accent color palette, heading/body fonts, embedded logo/watermark assets, and intro/section/recap/closing slide master layouts via `python-pptx` / `gslides`), plus manual Studio Settings overrides for logo placement, watermark opacity, color palette, card layouts, and lower-third speaker badges per customer or team.

@@ -114,6 +114,8 @@ def _summary(p: dict, decks: bool = False) -> dict:
         "id": p["id"],
         "name": p["name"],
         "scenario": p.get("scenario", "slides"),
+        "language": p.get("language", "en"),
+        "localizations": sorted((p.get("localizations") or {}).keys()),
         "web_capture_mode": wcm,
         "web_capture_mode_required": bool(needs_web and not wcm),
         "base_url": p["base_url"],
@@ -157,6 +159,8 @@ def _summary(p: dict, decks: bool = False) -> dict:
                 "resolution": r.get("resolution", "1080p"),
                 "width": r.get("width", 1920),
                 "height": r.get("height", 1080),
+                "language": r.get("language", "en"),
+                "language_name": r.get("language_name", "English"),
                 "qa_status": r.get("qa_status", "pending"),
                 **({"qa_summary": r["qa_summary"]} if r.get("qa_summary") else {}),
                 **({"qa_issues": r["qa_issues"]} if r.get("qa_issues") else {}),
@@ -576,6 +580,7 @@ def start_demo(
     goal: str,
     brief: str,
     scenario: str = "",
+    language: str = "en",
     web_capture_mode: str = "",
     audience: str = "",
     instructions: str = "",
@@ -591,7 +596,8 @@ def start_demo(
     1) Session-created slides + context + user instructions (`scenario='slides'`, pass exported PDF/PPTX or Google Slides URL in `decks`)
     2) User-provided slides + context + directions (`scenario='slides'`, pass Google Slides URL, `.pdf`, or `.pptx` in `decks`)
     3) Live website + user context + instructions (`scenario='website'`, pass `base_url` e.g. `'https://console.cloud.google.com'`)
-    4) Hybrid slides + live website (`scenario='hybrid'`, pass both `decks` and `base_url`)
+    4) Terminal / CLI code walkthrough (`scenario='terminal'`, live command typing, syntax-highlighted output, and output line spotlighting)
+    5) Hybrid slides + live website + terminal (`scenario='hybrid'`, pass any combination)
 
     For live website / hybrid demos, set `web_capture_mode`:
       - `'live_video'` — Live Data Entry / Interactive (typing, option selection, cursor motion + click ripples, rapid bursts, or video clips)
@@ -619,7 +625,7 @@ def start_demo(
         }
 
     inferred_scenario = scenario.strip().lower()
-    if inferred_scenario not in ("slides", "website", "hybrid"):
+    if inferred_scenario not in ("slides", "website", "terminal", "hybrid"):
         if base_url.strip() and decks:
             inferred_scenario = "hybrid"
         elif base_url.strip():
@@ -630,6 +636,7 @@ def start_demo(
     body: dict = dict(
         name=title,
         scenario=inferred_scenario,
+        language=language.strip() or "en",
         goal=goal,
         brief=brief,
         audience=audience,
@@ -1077,13 +1084,80 @@ def preview_voice(text: str, project_id: str = "", speed: float | None = None) -
     }
 
 
+@mcp.tool(annotations=READ)
+def list_languages() -> list:
+    """List supported languages for multi-language dubbing & localized `.vtt`/`.srt` closed captions."""
+    return client.call("GET", "/api/languages")
+
+
 @mcp.tool()
-def render(project_id: str, wait: bool = False, force: bool = False, resolution: str = "") -> dict:
-    """Render the approved project to MP4 (`1080p` default, or `4k` / `3840x2160` native vector slides & cards).
+def localize_project(
+    project_id: str,
+    language: str,
+    translations: list[dict] | None = None,
+    thank_you_title: str = "",
+    thank_you_sub: str = "",
+) -> dict:
+    """Create or update a localized dubbing script for `language` (e.g. `'es'`, `'fr'`, `'de'`, `'ja'`, `'pt'`).
+    - When `translations` is omitted, automatically translates the project's script using the saved Gemini credential.
+    - When `translations` is provided, saves those exact per-segment translations (`[{segment_id, title, narration, after_narration, ...}]`).
+    Then call `render(project_id, language=...)` to dub the video in the user's same custom voice with localized `.vtt`/`.srt` captions."""
+    if translations is not None:
+        p = client.call(
+            "PUT",
+            f"/api/projects/{project_id}/localizations/{language}",
+            json={
+                "segments": translations,
+                "thank_you_title": thank_you_title,
+                "thank_you_sub": thank_you_sub,
+            },
+        )
+    else:
+        p = client.call(
+            "POST",
+            f"/api/projects/{project_id}/localizations/translate",
+            json={"language": language},
+            timeout=180,
+        )
+    return _summary(p)
+
+
+@mcp.tool()
+def run_terminal_step(
+    project_id: str,
+    segment_id: str,
+    command: str = "",
+    cwd: str = "",
+    timeout: float = 30.0,
+) -> dict:
+    """Execute a CLI command for a `terminal` segment and store its real stdout/stderr and exit code for rendering."""
+    p = client.call(
+        "POST",
+        f"/api/projects/{project_id}/segments/{segment_id}/terminal/run",
+        json={"command": command, "cwd": cwd, "timeout": timeout},
+        timeout=max(35, int(timeout) + 10),
+    )
+    return _summary(p)
+
+
+@mcp.tool()
+def render(
+    project_id: str,
+    wait: bool = False,
+    force: bool = False,
+    resolution: str = "",
+    language: str = "",
+    auto_translate: bool = False,
+) -> dict:
+    """Render the approved project to MP4 (`1080p` default, or `4k` / `3840x2160` native vector slides, cards & terminals).
+    Pass `language` (e.g. `'es'`, `'fr'`, `'ja'`, `'de'`) to dub with the user's same custom voice and localized captions
+    (set `auto_translate=True` to translate on the fly if no localization is saved yet).
     Pass `wait=True` for short/medium demos or poll with `get_job`."""
-    payload: dict = {"force": force}
+    payload: dict = {"force": force, "auto_translate": auto_translate}
     if resolution.strip():
         payload["resolution"] = resolution.strip().lower()
+    if language.strip():
+        payload["language"] = language.strip()
     j = client.call("POST", f"/api/projects/{project_id}/render", json=payload)
     return _job(client.wait_job(j, timeout=3600) if wait else j)
 

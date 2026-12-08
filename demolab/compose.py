@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import subtitles
-from .models import HighlightBox, LiveEntry, StepFrame
+from . import subtitles, terminal
+from .models import HighlightBox, LiveEntry, StepFrame, TerminalBlock
 
 W, H = 1920, 1080
 FPS = 30
@@ -80,6 +80,15 @@ class StepSequence:
     after_clip: tuple[pathlib.Path, float] | None = None
     title: str = ""
     web_capture_mode: str = ""
+
+
+@dataclass
+class TerminalSequence:
+    seg_id: str
+    terminal: TerminalBlock
+    narration_clip: tuple[pathlib.Path, float] | None = None
+    after_clip: tuple[pathlib.Path, float] | None = None
+    title: str = ""
 
 
 @dataclass
@@ -467,7 +476,7 @@ def _measure_constant_gain_db(
 # ---- compose ------------------------------------------------------------------------------------
 
 def compose(
-    pieces: list[Still | StepSequence | Recorded],
+    pieces: list[Still | StepSequence | TerminalSequence | Recorded],
     events: list[dict],
     frames: list[tuple[float, str]],
     frames_dir: pathlib.Path,
@@ -478,6 +487,8 @@ def compose(
     timeline_out: dict | None = None,
     subtitle_texts: dict[tuple[str, str], str] | None = None,
     subtitles_out: tuple[pathlib.Path, pathlib.Path] | None = None,
+    subtitle_lang: str = "eng",
+    subtitle_title: str = "English",
     normalize_audio: bool = True,
 ) -> float:
     """Returns the rendered MP4 video length in seconds (and populates `timeline_out` if provided)."""
@@ -881,6 +892,223 @@ def compose(
             prev_kind, prev_last = "rec", cur_last
             continue
 
+        if isinstance(pc, TerminalSequence):
+            tb = pc.terminal
+            cmd_str = (tb.command or "").strip()
+            out_lines = terminal.strip_ansi(tb.output).splitlines() if tb.output else []
+            hl_groups = terminal.resolve_highlighted_lines(out_lines, tb.highlights)
+            has_hl = bool(hl_groups)
+            hl_label = ", ".join(lbl for _, lbl in hl_groups if lbl) or (
+                tb.highlights[0].label.strip() if tb.highlights else ""
+            )
+
+            # Entry frame (pre-typing blank prompt when typing live, else full output)
+            nstep += 1
+            entry_jpg = work / f"term_{nstep:06d}.jpg"
+            terminal.render_terminal_frame(
+                tb,
+                width=width,
+                height=height,
+                title=pc.title,
+                typed_chars=0 if (cmd_str and tb.type_command) else None,
+                show_cursor=bool(cmd_str and tb.type_command),
+                visible_output_lines=0 if (cmd_str and tb.type_command) else None,
+                apply_highlights=False,
+                show_exit_badge=not (cmd_str and tb.type_command),
+            ).save(entry_jpg, quality=94)
+
+            if prev_last is not None:
+                crossfade(prev_last, entry_jpg, XFADE)
+
+            # Phase 1: primary narration — live command typing + progressive output reveal
+            t0 = T
+            if pc.narration_clip:
+                wav1, _ = pc.narration_clip
+                dur1 = _wav_len(wav1)
+                placed.append((wav1, T + 0.35))
+                audio_spans.append(
+                    {
+                        "segment_id": pc.seg_id,
+                        "kind": "narration",
+                        "wav": str(wav1),
+                        "t_start": round(T + 0.35, 3),
+                        "t_end": round(T + 0.35 + dur1, 3),
+                        "duration": round(dur1, 3),
+                    }
+                )
+                act_dur = 0.35 + dur1 + (0.35 if pc.after_clip else TAIL)
+            else:
+                act_dur = 3.2 if pc.after_clip else STILL_READ
+
+            last_term = entry_jpg
+            used_typing = bool(cmd_str and tb.type_command)
+            if used_typing:
+                # 40% live character-by-character typing, 18% progressive output streaming, 42% settled output
+                type_budget = max(0.8, min(act_dur * 0.44, max(1.2, len(cmd_str) * 0.055)))
+                type_steps = max(4, min(len(cmd_str) + 1, int(round(type_budget * 10))))
+                dt_t = type_budget / type_steps
+                for k in range(type_steps):
+                    chars = int(round(len(cmd_str) * (k + 1) / type_steps))
+                    nstep += 1
+                    g = work / f"term_{nstep:06d}.jpg"
+                    terminal.render_terminal_frame(
+                        tb,
+                        width=width,
+                        height=height,
+                        title=pc.title,
+                        typed_chars=chars,
+                        show_cursor=True,
+                        visible_output_lines=0,
+                        apply_highlights=False,
+                        show_exit_badge=False,
+                    ).save(g, quality=93)
+                    add(g, dt_t)
+                    last_term = g
+
+                rem_dur = max(0.4, act_dur - type_budget)
+                if out_lines:
+                    stream_steps = min(6, len(out_lines))
+                    stream_budget = min(rem_dur * 0.35, 0.9)
+                    dt_s = stream_budget / stream_steps
+                    for k in range(stream_steps):
+                        vis_n = max(1, int(round(len(out_lines) * (k + 1) / stream_steps)))
+                        nstep += 1
+                        g = work / f"term_{nstep:06d}.jpg"
+                        terminal.render_terminal_frame(
+                            tb,
+                            width=width,
+                            height=height,
+                            title=pc.title,
+                            typed_chars=None,
+                            show_cursor=False,
+                            visible_output_lines=vis_n,
+                            apply_highlights=False,
+                            show_exit_badge=(k == stream_steps - 1),
+                        ).save(g, quality=93)
+                        add(g, dt_s)
+                        last_term = g
+                    hold_dur = max(0.3, rem_dur - stream_budget)
+                else:
+                    hold_dur = rem_dur
+
+                nstep += 1
+                settled_jpg = work / f"term_{nstep:06d}.jpg"
+                # If no after_clip exists, spotlight highlights right at the end of narration!
+                inline_hl = bool(has_hl and not pc.after_clip)
+                terminal.render_terminal_frame(
+                    tb,
+                    width=width,
+                    height=height,
+                    title=pc.title,
+                    typed_chars=None,
+                    show_cursor=False,
+                    visible_output_lines=None,
+                    apply_highlights=inline_hl,
+                    show_exit_badge=True,
+                ).save(settled_jpg, quality=94)
+                add(settled_jpg, hold_dur)
+                last_term = settled_jpg
+            else:
+                inline_hl = bool(has_hl and not pc.after_clip)
+                nstep += 1
+                static_jpg = work / f"term_{nstep:06d}.jpg"
+                terminal.render_terminal_frame(
+                    tb,
+                    width=width,
+                    height=height,
+                    title=pc.title,
+                    apply_highlights=inline_hl,
+                    show_exit_badge=True,
+                ).save(static_jpg, quality=94)
+                add(static_jpg, act_dur)
+                last_term = static_jpg
+
+            visual_spans.append(
+                {
+                    "segment_id": pc.seg_id,
+                    "segment_type": "terminal",
+                    "title": pc.title,
+                    "phase": "action",
+                    "frame_id": "",
+                    "source_file": "",
+                    "caption": cmd_str[:80] or pc.title,
+                    "weight": 1.0,
+                    "web_capture_mode": "",
+                    "has_highlight": bool(has_hl and not pc.after_clip) or bool(cmd_str),
+                    "highlight_label": hl_label if (has_hl and not pc.after_clip) else (cmd_str[:32] if cmd_str else ""),
+                    "highlight_box": None,
+                    "has_live_motion": used_typing,
+                    "live_entry_kind": "terminal_type" if used_typing else "",
+                    "live_entry_text": cmd_str,
+                    "ff_what": "",
+                    "ff_elapsed": 0.0,
+                    "t_start": round(t0, 3),
+                    "t_end": round(T, 3),
+                    "duration": round(T - t0, 3),
+                }
+            )
+
+            # Phase 2: after_narration — spotlight key output lines cleanly
+            if pc.after_clip:
+                nstep += 1
+                hl_jpg = work / f"term_{nstep:06d}.jpg"
+                terminal.render_terminal_frame(
+                    tb,
+                    width=width,
+                    height=height,
+                    title=pc.title,
+                    typed_chars=None,
+                    show_cursor=False,
+                    visible_output_lines=None,
+                    apply_highlights=has_hl,
+                    show_exit_badge=True,
+                ).save(hl_jpg, quality=94)
+                crossfade(last_term, hl_jpg, 0.25)
+                t_res0 = T
+                wav2, _ = pc.after_clip
+                dur2 = _wav_len(wav2)
+                placed.append((wav2, T + 0.25))
+                audio_spans.append(
+                    {
+                        "segment_id": pc.seg_id,
+                        "kind": "after_narration",
+                        "wav": str(wav2),
+                        "t_start": round(T + 0.25, 3),
+                        "t_end": round(T + 0.25 + dur2, 3),
+                        "duration": round(dur2, 3),
+                    }
+                )
+                res_dur = 0.25 + dur2 + TAIL
+                add(hl_jpg, res_dur)
+                last_term = hl_jpg
+                visual_spans.append(
+                    {
+                        "segment_id": pc.seg_id,
+                        "segment_type": "terminal",
+                        "title": pc.title,
+                        "phase": "result",
+                        "frame_id": "",
+                        "source_file": "",
+                        "caption": hl_label or "Terminal output",
+                        "weight": 1.0,
+                        "web_capture_mode": "",
+                        "has_highlight": has_hl,
+                        "highlight_label": hl_label,
+                        "highlight_box": None,
+                        "has_live_motion": False,
+                        "live_entry_kind": "",
+                        "live_entry_text": "",
+                        "ff_what": "",
+                        "ff_elapsed": 0.0,
+                        "t_start": round(t_res0, 3),
+                        "t_end": round(T, 3),
+                        "duration": round(T - t_res0, 3),
+                    }
+                )
+
+            prev_kind, prev_last = "rec", last_term
+            continue
+
         # Legacy Recorded event-stream piece
         win = [e for e in events if e.get("seg") == pc.seg_id and e["kind"] in ("seg_start", "seg_end")]
         if len(win) < 2:
@@ -982,7 +1210,15 @@ def compose(
     ff_cmd.extend(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-tune", "stillimage"])
     ff_cmd.extend(["-ar", str(OUT_AUDIO_SR), "-c:a", "aac", "-b:a", "192k"])
     if sub_files:
-        ff_cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", "language=eng"])
+        clean_sub_lang = re.sub(r"[^a-z]", "", (subtitle_lang or "eng").lower())[:3] or "eng"
+        clean_sub_title = (subtitle_title or "English").strip() or "English"
+        ff_cmd.extend(
+            [
+                "-c:s", "mov_text",
+                "-metadata:s:s:0", f"language={clean_sub_lang}",
+                "-metadata:s:s:0", f"title={clean_sub_title}",
+            ]
+        )
     ff_cmd.extend(["-movflags", "+faststart", "-t", f"{T:.2f}", str(tmp)])
     subprocess.run(ff_cmd, check=True)
     tmp.replace(out)   # no half-written MP4 under the final name if ffmpeg fails

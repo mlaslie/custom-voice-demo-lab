@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Languages,
   LogIn,
   Maximize2,
   PlugZap,
@@ -29,6 +30,7 @@ import {
   videoUrl,
   webAuthAccountLabel,
   type GDriveStatus,
+  type LanguageSpec,
   type Readiness,
   type Render,
   type Settings,
@@ -58,13 +60,31 @@ function saveDriveFolderId(v: string) {
 
 export default function RenderTab({ project: p, setProject, refresh, goto }: TabProps) {
   const [s, setS] = useState<Settings | null>(null);
+  const [langs, setLangs] = useState<LanguageSpec[]>([]);
+  const [targetLang, setTargetLang] = useState<string>(p.language || "en");
+  const [translating, setTranslating] = useState(false);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [gdrive, setGdrive] = useState<GDriveStatus | null>(null);
   const [err, setErr] = useState("");
   const activeRes: "1080p" | "4k" = p.resolution || s?.default_resolution || "1080p";
+  const baseLang = p.language || "en";
+  const hasSavedLoc = targetLang === baseLang || Boolean(p.localizations?.[targetLang]);
+  const selectedLangSpec = langs.find((l) => l.code === targetLang);
   const changeResolution = (resolution: "1080p" | "4k") => {
     setErr("");
     api.patchProject(p.id, { resolution }).then(setProject).catch((e) => setErr(e.message));
+  };
+  const handleTranslate = async () => {
+    if (targetLang === baseLang) return;
+    setErr("");
+    setTranslating(true);
+    try {
+      setProject(await api.translateProject(p.id, targetLang));
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setTranslating(false);
+    }
   };
   const job = useJob(() => {
     refresh();
@@ -77,6 +97,7 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
 
   useEffect(() => {
     api.settings().then(setS).catch(() => {});
+    api.languages().then(setLangs).catch(() => {});
   }, []);
   useEffect(() => {
     api.readiness(p.id).then(setReadiness).catch(() => {});
@@ -94,7 +115,7 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
   }, [p.id]);
 
   const steps = p.segments.filter((x) => x.type === "step");
-  const needsWeb = p.scenario !== "slides" || Boolean(p.base_url) || steps.length > 0;
+  const needsWeb = p.scenario === "website" || p.scenario === "hybrid" || Boolean(p.base_url) || steps.length > 0;
   const authStatus = effectiveWebAuthStatus(p);
   const authOk = isWebAuthReady(authStatus);
   const authAccount = webAuthAccountLabel(p.web_auth);
@@ -210,54 +231,92 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
           </div>
         )}
 
-        <fieldset className="mb-4 space-y-2">
-          <legend className="label">Video resolution</legend>
-          <div className="flex flex-wrap gap-3">
-            <label
-              htmlFor="res-1080p"
-              className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700"
-            >
-              <input
-                type="radio"
-                id="res-1080p"
-                name="render-resolution"
-                value="1080p"
-                checked={activeRes === "1080p"}
-                onChange={() => changeResolution("1080p")}
-              />
-              <span>1080p · Full HD (1920×1080)</span>
+        <div className="mb-4 grid gap-4 sm:grid-cols-2">
+          <fieldset className="space-y-2">
+            <legend className="label">Video resolution</legend>
+            <div className="flex flex-wrap gap-2">
+              <label
+                htmlFor="res-1080p"
+                className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-300 px-3 py-2 text-xs sm:text-sm dark:border-zinc-700"
+              >
+                <input
+                  type="radio"
+                  id="res-1080p"
+                  name="render-resolution"
+                  value="1080p"
+                  checked={activeRes === "1080p"}
+                  onChange={() => changeResolution("1080p")}
+                />
+                <span>1080p · Full HD</span>
+              </label>
+              <label
+                htmlFor="res-4k"
+                className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-300 px-3 py-2 text-xs sm:text-sm dark:border-zinc-700"
+              >
+                <input
+                  type="radio"
+                  id="res-4k"
+                  name="render-resolution"
+                  value="4k"
+                  checked={activeRes === "4k"}
+                  onChange={() => changeResolution("4k")}
+                />
+                <span>4K · Ultra HD</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div className="space-y-2">
+            <label htmlFor="dub-language" className="label inline-flex items-center gap-1.5">
+              <Languages className="size-3.5" aria-hidden="true" /> Narration &amp; captions language
             </label>
-            <label
-              htmlFor="res-4k"
-              className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700"
-            >
-              <input
-                type="radio"
-                id="res-4k"
-                name="render-resolution"
-                value="4k"
-                checked={activeRes === "4k"}
-                onChange={() => changeResolution("4k")}
-              />
-              <span>4K · Ultra HD (3840×2160)</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                id="dub-language"
+                className="input !w-auto min-w-44 text-xs sm:text-sm"
+                value={targetLang}
+                onChange={(e) => setTargetLang(e.target.value)}
+              >
+                {(langs.length ? langs : [{ code: "en", iso639_2: "eng", name: "English", native_name: "English", thank_you_title: "", thank_you_sub: "" }]).map((l) => {
+                  const saved = l.code === baseLang || Boolean(p.localizations?.[l.code]);
+                  return (
+                    <option key={l.code} value={l.code}>
+                      {l.name} ({l.native_name}){l.code === baseLang ? " · Original" : saved ? " · Translated" : ""}
+                    </option>
+                  );
+                })}
+              </select>
+              {targetLang !== baseLang && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={translating}
+                  icon={<Languages className="size-3.5" />}
+                  onClick={handleTranslate}
+                >
+                  {hasSavedLoc ? "Re-translate" : "Translate"}
+                </Button>
+              )}
+            </div>
           </div>
-        </fieldset>
+        </div>
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="primary"
             icon={<Clapperboard className="size-4" />}
             busy={job.running}
-            disabled={blocking.length > 0}
+            disabled={blocking.length > 0 || translating}
             onClick={() => {
               setErr("");
-              job.start(api.render(p.id, false, activeRes)).catch((e) => setErr(e.message));
+              job
+                .start(api.render(p.id, false, activeRes, targetLang, targetLang !== baseLang && !hasSavedLoc))
+                .catch((e) => setErr(e.message));
             }}
           >
-            Render {activeRes === "4k" ? "4K" : "1080p"} MP4
+            Render {activeRes === "4k" ? "4K" : "1080p"} {targetLang !== baseLang ? `(${selectedLangSpec?.name || targetLang.toUpperCase()}) ` : ""}MP4
           </Button>
           <span className="text-xs text-zinc-500">
-            Gemini TTS audio & supersampled title cards are cached, so re-renders after edits finish in seconds.
+            Same custom Gemini TTS voice across languages · automatic runaway-audio retry &amp; localized captions.
           </span>
         </div>
         {s && (
@@ -502,8 +561,8 @@ function RenderCard({
           <track
             kind="captions"
             src={subtitlesUrl(projectId, i, "vtt")}
-            srcLang="en"
-            label="English"
+            srcLang={r.language || "en"}
+            label={r.language_name || "English"}
             default
           />
         )}
@@ -514,6 +573,11 @@ function RenderCard({
           <Badge tone={r.resolution === "4k" ? "violet" : "blue"}>
             {r.resolution === "4k" ? "4K" : "1080p"} · {r.width || (r.resolution === "4k" ? 3840 : 1920)}×{r.height || (r.resolution === "4k" ? 2160 : 1080)}
           </Badge>
+          {r.language && r.language !== "en" && (
+            <Badge tone="violet">
+              <Languages className="size-3" aria-hidden="true" /> {r.language_name || r.language.toUpperCase()}
+            </Badge>
+          )}
           <Badge tone={qaStatus === "passed" ? "green" : qaStatus === "failed" ? "red" : "amber"}>
             {qaStatus === "passed" ? "QA Passed" : qaStatus === "failed" ? "QA Failed" : "QA Pending"}
           </Badge>

@@ -6,7 +6,19 @@ import re
 
 from .models import Project
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s*")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+
+
+def effective_word_count(text: str) -> int:
+    """Estimate spoken word count across both space-delimited scripts and CJK scripts."""
+    clean = (text or "").strip()
+    if not clean:
+        return 0
+    cjk_chars = len(_CJK_RE.findall(clean))
+    non_cjk = _CJK_RE.sub(" ", clean)
+    latin_words = len(non_cjk.split())
+    return max(1, latin_words + int(round(cjk_chars / 2.2)))
 
 
 def _fmt_ts(sec: float, *, sep: str) -> str:
@@ -21,8 +33,23 @@ def _chunk_text(text: str, max_words: int = 12, max_chars: int = 76) -> list[str
     clean = " ".join((text or "").strip().split())
     if not clean:
         return []
+    is_cjk_heavy = len(_CJK_RE.findall(clean)) > max(4, len(clean) // 5)
+    cjk_max = 32
     chunks: list[str] = []
     for sent in _SENTENCE_SPLIT_RE.split(clean):
+        sent = sent.strip()
+        if not sent:
+            continue
+        if is_cjk_heavy and len(sent) > cjk_max:
+            cur_s = ""
+            for ch in sent:
+                cur_s += ch
+                if len(cur_s) >= cjk_max or (len(cur_s) >= 20 and ch in "、，,。！？"):
+                    chunks.append(cur_s.strip())
+                    cur_s = ""
+            if cur_s.strip():
+                chunks.append(cur_s.strip())
+            continue
         words = sent.split()
         if not words:
             continue
@@ -61,11 +88,11 @@ def build_cues_from_texts(
         parts = _chunk_text(text)
         if not parts:
             continue
-        total_words = sum(max(1, len(p.split())) for p in parts)
+        total_words = sum(max(1, effective_word_count(p)) for p in parts)
         dur = t1 - t0
         cur_t = t0
         for idx, part in enumerate(parts):
-            share = max(1, len(part.split())) / total_words
+            share = max(1, effective_word_count(part)) / total_words
             nxt_t = t1 if idx == len(parts) - 1 else min(t1, cur_t + dur * share)
             if nxt_t <= cur_t + 0.02:
                 nxt_t = min(t1, cur_t + 0.02)

@@ -16,7 +16,7 @@ def new_id(prefix: str = "") -> str:
     return prefix + uuid.uuid4().hex[:10]
 
 
-Scenario = Literal["slides", "website", "hybrid"]
+Scenario = Literal["slides", "website", "terminal", "hybrid"]
 WebCaptureMode = Literal["", "live_video", "screenshots"]
 LiveEntryKind = Literal["type", "select", "click", "hover", "scroll"]
 SourceKind = Literal["url", "repo", "pptx", "pdf", "gslides", "text", "session"]
@@ -176,19 +176,63 @@ class Action(BaseModel):
         return self
 
 
+class TerminalHighlight(BaseModel):
+    """Spotlight callout targeting specific 1-based output line numbers or a matching pattern in a terminal segment."""
+    lines: list[int] = []           # 1-based output line numbers (e.g. [3, 4])
+    pattern: str = ""               # optional substring or regex pattern matching output lines
+    label: str = ""                 # callout pill label shown beside the highlighted lines
+
+
+class TerminalBlock(BaseModel):
+    """Live CLI / code walkthrough block rendered with live typing, syntax highlighting, and output callouts."""
+    command: str = ""               # CLI command typed live (e.g. "gcloud run services list --region us-central1")
+    output: str = ""                # captured stdout/stderr or code block content
+    prompt: str = "$"               # shell prompt prefix shown before command
+    cwd: str = ""                   # optional working directory shown in title bar (and used by live runner)
+    window_title: str = ""          # optional custom terminal window title
+    lang: str = "bash"              # "bash" | "json" | "yaml" | "python" | "diff" | "plain"
+    exit_code: int = 0              # exit status badge in terminal chrome (0 = green check, non-zero = red)
+    type_command: bool = True       # animate live character-by-character typing during narration
+    highlights: list[TerminalHighlight] = []
+
+
+class SegmentTranslation(BaseModel):
+    """Localized text overrides for a single segment when dubbing a project into another language."""
+    segment_id: str
+    title: str = ""
+    kicker: str = ""
+    sub: str = ""
+    bullets: list[str] = []
+    narration: str = ""
+    after_narration: str = ""
+    ff_what: dict[str, str] = {}            # frame_id -> localized fast-forward banner label
+    highlight_labels: dict[str, str] = {}   # frame_id (or "term:<idx>") -> localized highlight callout label
+
+
+class LocalizedScript(BaseModel):
+    """A complete localized dubbing track for a target language."""
+    language: str                           # BCP-47 code e.g. "es", "fr", "ja", "de"
+    language_name: str = ""                 # display name e.g. "Spanish", "Japanese"
+    segments: dict[str, SegmentTranslation] = {}
+    thank_you_title: str = ""
+    thank_you_sub: str = ""
+    updated_at: float = Field(default_factory=time.time)
+
+
 class Segment(BaseModel):
     id: str = Field(default_factory=lambda: new_id("seg_"))
-    type: Literal["card", "slide", "step"]
+    type: Literal["card", "slide", "step", "terminal"]
     title: str = ""
     kicker: str = ""
     sub: str = ""
     bullets: list[str] = []
     slide: int | None = None   # slide segments: index into the project's slides
-    narration: str = ""        # spoken first (steps: before/during frames play while spoken)
+    narration: str = ""        # spoken first (steps: before/during frames play; terminal: command typing + output)
     actions: list[Action] = []
     actions_at: Literal["during", "after"] = "during"
-    after_narration: str = ""  # steps: spoken once actions complete while showing result frame(s)
+    after_narration: str = ""  # steps/terminal: spoken while highlighting results/output
     frames: list[StepFrame] = []   # captured in-AGY browser frames for step segments
+    terminal: TerminalBlock | None = None  # terminal segments: command, output, syntax lang, output line highlights
     citations: list[str] = []      # titles/URLs/IDs of ResearchItems or slides backing this segment
     notes: str = ""                # reviewer notes, not spoken
     approved: bool = False
@@ -210,6 +254,8 @@ class Render(BaseModel):
     resolution: Resolution = "1080p"
     width: int = 1920
     height: int = 1080
+    language: str = "en"
+    language_name: str = "English"
     drive_file_id: str = ""
     drive_url: str = ""
     drive_folder: str = ""
@@ -228,6 +274,7 @@ class Project(BaseModel):
     id: str = Field(default_factory=lambda: new_id("prj_"))
     name: str
     scenario: Scenario = "slides"
+    language: str = "en"       # source script BCP-47 language code (default "en")
     web_capture_mode: WebCaptureMode = ""  # "" (unset) | "live_video" (live data entry) | "screenshots" (annotated)
     base_url: str = ""
     goal: str = ""             # what the demo should show, in the author's words
@@ -245,6 +292,7 @@ class Project(BaseModel):
     web_auth: WebAuth = Field(default_factory=WebAuth)
     segments: list[Segment] = []
     slides: list[str] = []     # file names under slides/
+    localizations: dict[str, LocalizedScript] = {}  # target language code -> localized script for dubbing
     script_approved: bool = False
     has_login: bool = False    # True when web_auth.status in ("authenticated", "not_needed")
     archived: bool = False

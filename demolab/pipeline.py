@@ -15,10 +15,10 @@ from typing import NamedTuple
 
 import httpx
 
-from . import config, gemini, qa, sources, store
+from . import config, gemini, localize, qa, sources, store, subtitles
 from .cards import card_key, is_thank_you_segment, render_cards, thank_you_card
-from .compose import StepSequence, Still, compose
-from .models import Project, RESOLUTION_DIMS, Render, Resolution, normalize_resolution
+from .compose import StepSequence, Still, TerminalSequence, compose
+from .models import Project, RESOLUTION_DIMS, Render, Resolution, TerminalBlock, normalize_resolution
 
 
 class Voicing(NamedTuple):
@@ -160,12 +160,114 @@ def _tempo(raw: pathlib.Path, speed: float, *, clean: bool | None = None) -> pat
     return out
 
 
-def narrate(p: Project, text: str) -> tuple[pathlib.Path, float]:
+TTS_MAX_RETRIES = 3
+
+
+def expected_tts_bounds(text: str) -> tuple[float, float]:
+    """Return `(min_sec, max_sec)` healthy raw 1.0x TTS duration bounds for `text` (CJK-aware)."""
+    eff_words = subtitles.effective_word_count(text)
+    if eff_words <= 0:
+        return (0.1, 10.0)
+    min_sec = 0.25 if eff_words < 8 else max(0.8, eff_words / 5.5)
+    max_sec = max(8.0, (eff_words / 0.85) + 6.0)
+    return (round(min_sec, 2), round(max_sec, 2))
+
+
+def is_anomalous_tts(text: str, raw_seconds: float) -> str:
+    """Return an empty string when `raw_seconds` is healthy, else a concise runaway/truncation reason."""
+    if raw_seconds <= 0.05:
+        return f"empty TTS clip ({raw_seconds:.2f}s)"
+    min_s, max_s = expected_tts_bounds(text)
+    eff_w = subtitles.effective_word_count(text)
+    if raw_seconds > max_s:
+        return f"runaway TTS clip ({raw_seconds:.1f}s for ~{eff_w} words; max expected {max_s:.1f}s)"
+    if raw_seconds < min_s:
+        return f"truncated TTS clip ({raw_seconds:.2f}s for ~{eff_w} words; min expected {min_s:.1f}s)"
+    return ""
+
+
+def _synth_guarded(
+    text: str,
+    raw: pathlib.Path,
+    *,
+    voice: str,
+    style: str,
+    model: str,
+    key: config.AuthTarget | str,
+    max_retries: int = TTS_MAX_RETRIES,
+    on_retry=None,
+) -> int:
+    """Synthesize `text` into `raw` with automatic runaway/truncation detection & retry. Returns retry count."""
+    if raw.exists():
+        try:
+            existing_secs = gemini.wav_seconds(raw)
+        except Exception:
+            existing_secs = 0.0
+        bad = is_anomalous_tts(text, existing_secs)
+        if not bad:
+            return 0
+        # Cached WAV is corrupted or anomalous — purge it and any tempo-derived siblings before re-synthesizing
+        raw.unlink(missing_ok=True)
+        for derived in raw.parent.glob(f"{raw.stem}@*.wav"):
+            derived.unlink(missing_ok=True)
+
+    attempts = max(1, int(max_retries))
+    last_reason = ""
+    retries_used = 0
+    for attempt in range(1, attempts + 1):
+        tmp = raw.with_name(f"{raw.stem}.try{attempt}.wav")
+        eff_style = (
+            f"{style}; concise steady delivery without long pauses"
+            if (attempt > 1 and style)
+            else style
+        )
+        try:
+            secs = gemini.synth(text, tmp, voice, eff_style, model, key=key)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+        reason = is_anomalous_tts(text, secs)
+        if not reason:
+            tmp.replace(raw)
+            return retries_used
+        last_reason = reason
+        tmp.unlink(missing_ok=True)
+        if attempt < attempts:
+            retries_used += 1
+            if on_retry is not None:
+                try:
+                    on_retry(attempt, reason)
+                except Exception:
+                    pass
+    raise gemini.GeminiError(
+        f"TTS runaway/truncation guard rejected audio after {attempts} attempt(s): {last_reason}."
+    )
+
+
+def narrate(
+    p: Project,
+    text: str,
+    *,
+    language_name: str = "",
+    max_retries: int = TTS_MAX_RETRIES,
+    on_retry=None,
+) -> tuple[pathlib.Path, float]:
     v = voice_for(p)
     scope = v.auth.cache_scope() if v.auth else ""
-    raw = store.sub(p.id, "audio") / f"{gemini.tts_cache_key(text, v.voice, v.style, v.model, scope=scope)}.wav"
-    if not raw.exists():
-        gemini.synth(text, raw, v.voice, v.style, v.model, key=v.auth or v.key)
+    eff_style = v.style
+    if language_name and language_name.lower() != "english":
+        eff_style = f"{v.style}; speak naturally in {language_name}" if v.style else f"speak naturally in {language_name}"
+    raw = store.sub(p.id, "audio") / f"{gemini.tts_cache_key(text, v.voice, eff_style, v.model, scope=scope)}.wav"
+    _synth_guarded(
+        text,
+        raw,
+        voice=v.voice,
+        style=eff_style,
+        model=v.model,
+        key=v.auth or v.key,
+        max_retries=max_retries,
+        on_retry=on_retry,
+    )
     wav = _tempo(raw, v.speed)
     return wav, gemini.wav_seconds(wav)
 
@@ -193,8 +295,7 @@ def preview(
         target = v.auth or v.key
         scope = v.auth.cache_scope() if v.auth else ""
     raw = config.HOME / "previews" / f"{gemini.tts_cache_key(text, voice, style, model, scope=scope)}.wav"
-    if not raw.exists():
-        gemini.synth(text, raw, voice, style, model, key=target)
+    _synth_guarded(text, raw, voice=voice, style=style, model=model, key=target)
     return _tempo(raw, config.clamp_speed(speed0 if speed is None else speed))
 
 
@@ -245,13 +346,36 @@ def effective_resolution(p: Project, override: str = "", st: config.Settings | N
     return normalize_resolution((st or config.load()).default_resolution)
 
 
-def render(job, pid: str, force: bool = False, keep_build: bool = False, resolution: str = "") -> dict:
+def render(
+    job,
+    pid: str,
+    force: bool = False,
+    keep_build: bool = False,
+    resolution: str = "",
+    language: str = "",
+    auto_translate: bool = False,
+) -> dict:
     p = store.get(pid)
     if not p.segments:
         raise ValueError("The project has no script yet.")
     if not p.script_approved and not force:
         raise ValueError("Approve the script before rendering (or pass force).")
-    steps = [s for s in p.segments if s.type == "step"]
+
+    base_lang = localize.normalize_language(p.language or "en")
+    target_lang = localize.normalize_language(language or base_lang.code)
+    if target_lang.code != base_lang.code and target_lang.code not in p.localizations:
+        if auto_translate:
+            job.say(f"Translating script into {target_lang.name} ({target_lang.code})", 0.01)
+            p = localize.translate_project(pid, target_lang.code)
+        else:
+            raise ValueError(
+                f"No localization saved for {target_lang.name} ({target_lang.code}). "
+                "Call `localize_project` / `save_localization` first or pass `auto_translate=True`."
+            )
+    render_segs, lang_spec, ty_title, ty_sub = localize.localized_segments(p, target_lang.code)
+
+    steps = [s for s in render_segs if s.type == "step"]
+    terms = [s for s in render_segs if s.type == "terminal"]
     if steps:
         if not p.base_url:
             raise ValueError("The script has website steps (`step`) but the project has no `base_url`.")
@@ -263,7 +387,7 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
             )
     bad_slides = [
         s.title or f"segment {i + 1}"
-        for i, s in enumerate(p.segments)
+        for i, s in enumerate(render_segs)
         if s.type == "slide" and (s.slide is None or not 0 <= s.slide < len(p.slides))
     ]
     if bad_slides:
@@ -284,19 +408,30 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)
 
-    # 1. narration (Gemini TTS, cached by text+voice+style+model+scope; bounded parallel synthesis)
-    texts = [(s.id, s.narration) for s in p.segments if s.narration.strip()] + \
-            [(f"{s.id}:after", s.after_narration) for s in steps if s.after_narration.strip()]
+    # 1. narration (Gemini TTS, cached by text+voice+style+model+scope; bounded parallel synthesis + runaway guard)
+    texts = [(s.id, s.narration) for s in render_segs if s.narration.strip()] + \
+            [(f"{s.id}:after", s.after_narration) for s in (steps + terms) if s.after_narration.strip()]
     unique_texts = list(dict.fromkeys(t.strip() for _, t in texts))
     synth_by_text: dict[str, tuple[pathlib.Path, float]] = {}
+    tts_retries = 0
     if unique_texts:
         progress_lock = threading.Lock()
         completed = 0
         total_u = len(unique_texts)
-        job.say(f"Narrating 0/{total_u}", 0.02)
+        lang_tag = f" ({lang_spec.name})" if lang_spec.code != base_lang.code else ""
+        job.say(f"Narrating{lang_tag} 0/{total_u}", 0.02)
+
+        def _on_retry(attempt: int, reason: str) -> None:
+            nonlocal tts_retries
+            with progress_lock:
+                tts_retries += 1
+            job.say(f"TTS guard retrying clip (attempt {attempt + 1}): {reason}", None)
 
         def _synth_one(clean_text: str) -> tuple[str, tuple[pathlib.Path, float]]:
-            return clean_text, narrate(p, clean_text)
+            try:
+                return clean_text, narrate(p, clean_text, language_name=lang_spec.name, on_retry=_on_retry)
+            except TypeError:
+                return clean_text, narrate(p, clean_text)
 
         workers = min(3, total_u)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
@@ -306,7 +441,7 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
                 synth_by_text[txt] = clip
                 with progress_lock:
                     completed += 1
-                    job.say(f"Narrating {completed}/{total_u}", 0.45 * completed / total_u)
+                    job.say(f"Narrating{lang_tag} {completed}/{total_u}", 0.45 * completed / total_u)
     audio: dict[str, tuple[pathlib.Path, float]] = {
         key: synth_by_text[text.strip()] for key, text in texts
     }
@@ -315,21 +450,21 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
     job.say(f"Rendering {res.upper()} title cards", 0.50)
     auto_thank_you = (
         None
-        if is_thank_you_segment(p.segments[-1])
-        else thank_you_card(p.name, sub=st.thank_you_subtitle)
+        if is_thank_you_segment(render_segs[-1])
+        else thank_you_card(p.name, sub=ty_sub, title=ty_title)
     )
-    cards = [s.model_dump(include={"title", "kicker", "sub", "bullets"}) for s in p.segments if s.type == "card"]
+    cards = [s.model_dump(include={"title", "kicker", "sub", "bullets"}) for s in render_segs if s.type == "card"]
     if auto_thank_you is not None:
         cards.append(auto_thank_you)
     card_png = render_cards(cards, config.HOME / "cards", width=w, height=h) if cards else {}
 
-    # 3. compose MP4 from cards, slides (re-rendered natively at target res if >1080p), and captured AGY browser frames
+    # 3. compose MP4 from cards, slides, terminal sequences, and captured AGY browser frames
     job.say(f"Composing {res.upper()} ({w}x{h}) video", 0.65)
-    pieces: list[Still | StepSequence] = []
+    pieces: list[Still | StepSequence | TerminalSequence] = []
     subtitle_texts: dict[tuple[str, str], str] = {}
     slides_dir = sources.slides_for_resolution(p, width=w, height=h)
     step_frames_dir = store.sub(p.id, "frames")
-    for s in p.segments:
+    for s in render_segs:
         clip = [audio[s.id]] if s.id in audio else []
         if s.narration.strip():
             subtitle_texts[(s.id, "narration")] = s.narration.strip()
@@ -351,9 +486,22 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
                     web_capture_mode=p.web_capture_mode,
                 )
             )
+        elif s.type == "terminal":
+            if s.after_narration.strip():
+                subtitle_texts[(s.id, "after_narration")] = s.after_narration.strip()
+            pieces.append(
+                TerminalSequence(
+                    seg_id=s.id,
+                    terminal=s.terminal or TerminalBlock(),
+                    narration_clip=audio.get(s.id),
+                    after_clip=audio.get(f"{s.id}:after"),
+                    title=s.title,
+                )
+            )
     if auto_thank_you is not None:
-        pieces.append(Still(card_png[card_key(auto_thank_you)], [], seg_id="auto_thank_you", seg_type="card", title="Thank you"))
-    name = f"{_slug(p.name)}-{res}-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
+        pieces.append(Still(card_png[card_key(auto_thank_you)], [], seg_id="auto_thank_you", seg_type="card", title=ty_title))
+    lang_slug = f"-{lang_spec.code}" if lang_spec.code != base_lang.code else ""
+    name = f"{_slug(p.name)}{lang_slug}-{res}-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
     out = out_root / name
     vtt_out = out.with_suffix(".vtt")
     srt_out = out.with_suffix(".srt")
@@ -370,6 +518,8 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
         timeline_out=timeline,
         subtitle_texts=subtitle_texts,
         subtitles_out=(vtt_out, srt_out),
+        subtitle_lang=lang_spec.iso639_2,
+        subtitle_title=lang_spec.name,
     )
     if not keep_build:
         shutil.rmtree(build, ignore_errors=True)
@@ -378,10 +528,12 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
         file=str(out),
         created_at=time.time(),
         seconds=secs,
-        segments=len(p.segments),
+        segments=len(render_segs),
         resolution=res,
         width=w,
         height=h,
+        language=lang_spec.code,
+        language_name=lang_spec.name,
         subtitles_vtt=str(vtt_out) if vtt_out.is_file() else "",
         subtitles_srt=str(srt_out) if srt_out.is_file() else "",
     )
@@ -395,6 +547,9 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
         "resolution": res,
         "width": w,
         "height": h,
+        "language": lang_spec.code,
+        "language_name": lang_spec.name,
+        "tts_retries": tts_retries,
         "web_capture_mode": p.web_capture_mode,
         "qa_gate_required": True,
         "qa": {

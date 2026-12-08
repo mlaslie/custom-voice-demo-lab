@@ -23,10 +23,11 @@ export interface TabProps {
   goto: (t: Tab) => void;
 }
 
-const SCENARIO_LABEL: Record<Scenario, { label: string; tone: "blue" | "amber" | "violet" }> = {
+const SCENARIO_LABEL: Record<Scenario, { label: string; tone: "blue" | "amber" | "violet" | "green" }> = {
   slides: { label: "Slides Demo", tone: "blue" },
   website: { label: "Website Demo", tone: "amber" },
-  hybrid: { label: "Hybrid Slides + Web", tone: "violet" },
+  terminal: { label: "Terminal Walkthrough", tone: "green" },
+  hybrid: { label: "Hybrid Demo", tone: "violet" },
 };
 
 export default function ProjectPage() {
@@ -60,7 +61,7 @@ export default function ProjectPage() {
   const steps = p.segments.filter((s) => s.type === "step");
   const authStatus = effectiveWebAuthStatus(p);
   const authOk = isWebAuthReady(authStatus);
-  const needsWeb = p.scenario !== "slides" || Boolean(p.base_url) || steps.length > 0;
+  const needsWeb = p.scenario === "website" || p.scenario === "hybrid" || Boolean(p.base_url) || steps.length > 0;
   const done: Record<Tab, boolean> = {
     script: p.script_approved,
     rehearse: !needsWeb || (authOk && steps.every((s) => (s.frames?.length ?? 0) > 0)),

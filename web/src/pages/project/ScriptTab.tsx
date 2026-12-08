@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, BookOpenCheck, CheckCircle2, Circle, LayoutTemplate, MousePointerClick, PenLine, Plus, Presentation, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, BookOpenCheck, CheckCircle2, Circle, LayoutTemplate, MousePointerClick, PenLine, Play, Plus, Presentation, RefreshCw, Sparkles, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, frameUrl, hostAgentName, inAntigravitySidecar, newSegment, sendToAntigravity, slideUrl, speakSeconds, type Project, type Segment, type SegType } from "../../api";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -6,10 +6,11 @@ import { VoiceButton } from "../../components/hooks";
 import { Alert, Badge, Button, Empty, Field } from "../../components/ui";
 import type { TabProps } from "../Project";
 
-const TYPE_META: Record<SegType, { label: string; tone: "blue" | "violet" | "amber"; icon: typeof Presentation }> = {
+const TYPE_META: Record<SegType, { label: string; tone: "blue" | "violet" | "amber" | "green"; icon: typeof Presentation }> = {
   card: { label: "Title card", tone: "violet", icon: LayoutTemplate },
   slide: { label: "Slide", tone: "blue", icon: Presentation },
   step: { label: "AGY Web step", tone: "amber", icon: MousePointerClick },
+  terminal: { label: "Terminal", tone: "green", icon: Terminal },
 };
 
 const fmt = (s: number) => {
@@ -181,8 +182,9 @@ function SegmentCard({ p, s, i, last, speed, onLocal, onSave, onMove, onDelete, 
   onLocal: (b: Partial<Segment>) => void; onSave: (b: Partial<Segment>) => void;
   onMove: (d: number) => void; onDelete: () => void; onInsert: (t: SegType) => void;
 }) {
-  const meta = TYPE_META[s.type];
+  const meta = TYPE_META[s.type] ?? TYPE_META.card;
   const [adding, setAdding] = useState(false);
+  const [runningTerm, setRunningTerm] = useState(false);
 
   const text = (k: "title" | "kicker" | "sub" | "narration" | "after_narration" | "notes") => ({
     value: s[k],
@@ -205,6 +207,7 @@ function SegmentCard({ p, s, i, last, speed, onLocal, onSave, onMove, onDelete, 
             <option value="card">card</option>
             <option value="slide" disabled={!p.slides.length}>slide</option>
             <option value="step">step</option>
+            <option value="terminal">terminal</option>
           </select>
           {s.type === "step" && (
             <span className="text-xs text-zinc-500">
@@ -269,14 +272,135 @@ function SegmentCard({ p, s, i, last, speed, onLocal, onSave, onMove, onDelete, 
                 </Field>
               </>
             )}
+            {s.type === "terminal" && (
+              <>
+                <Field label="Terminal step title"><input className="input font-medium" {...text("title")} /></Field>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Syntax language">
+                    <select
+                      className="input text-xs"
+                      value={s.terminal?.lang || "bash"}
+                      onChange={(e) => onSave({
+                        terminal: {
+                          command: s.terminal?.command || "",
+                          output: s.terminal?.output || "",
+                          prompt: s.terminal?.prompt || "$",
+                          cwd: s.terminal?.cwd || "",
+                          window_title: s.terminal?.window_title || "",
+                          lang: e.target.value,
+                          exit_code: s.terminal?.exit_code ?? 0,
+                          type_command: s.terminal?.type_command ?? true,
+                          highlights: s.terminal?.highlights ?? [],
+                        },
+                      })}
+                    >
+                      <option value="bash">bash</option>
+                      <option value="json">json</option>
+                      <option value="yaml">yaml</option>
+                      <option value="python">python</option>
+                      <option value="diff">diff</option>
+                      <option value="plain">plain</option>
+                    </select>
+                  </Field>
+                  <Field label="Working directory">
+                    <input
+                      className="input font-mono text-xs"
+                      value={s.terminal?.cwd || ""}
+                      placeholder="~/project"
+                      onChange={(e) => onLocal({
+                        terminal: {
+                          command: s.terminal?.command || "",
+                          output: s.terminal?.output || "",
+                          prompt: s.terminal?.prompt || "$",
+                          cwd: e.target.value,
+                          window_title: s.terminal?.window_title || "",
+                          lang: s.terminal?.lang || "bash",
+                          exit_code: s.terminal?.exit_code ?? 0,
+                          type_command: s.terminal?.type_command ?? true,
+                          highlights: s.terminal?.highlights ?? [],
+                        },
+                      })}
+                      onBlur={() => s.terminal && onSave({ terminal: s.terminal })}
+                    />
+                  </Field>
+                </div>
+                <Field label="CLI command">
+                  <div className="flex gap-1.5">
+                    <input
+                      className="input font-mono text-xs"
+                      value={s.terminal?.command || ""}
+                      placeholder="gcloud run services list --region us-central1"
+                      onChange={(e) => onLocal({
+                        terminal: {
+                          command: e.target.value,
+                          output: s.terminal?.output || "",
+                          prompt: s.terminal?.prompt || "$",
+                          cwd: s.terminal?.cwd || "",
+                          window_title: s.terminal?.window_title || "",
+                          lang: s.terminal?.lang || "bash",
+                          exit_code: s.terminal?.exit_code ?? 0,
+                          type_command: s.terminal?.type_command ?? true,
+                          highlights: s.terminal?.highlights ?? [],
+                        },
+                      })}
+                      onBlur={() => s.terminal && onSave({ terminal: s.terminal })}
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      busy={runningTerm}
+                      icon={<Play className="size-3" />}
+                      title="Run command live and capture output"
+                      onClick={async () => {
+                        if (!s.terminal?.command?.trim()) return;
+                        setRunningTerm(true);
+                        try {
+                          const updated = await api.runTerminalSegment(p.id, s.id, {
+                            command: s.terminal.command,
+                            cwd: s.terminal.cwd || "",
+                          });
+                          const seg = updated.segments.find((x) => x.id === s.id);
+                          if (seg?.terminal) onLocal({ terminal: seg.terminal });
+                        } finally {
+                          setRunningTerm(false);
+                        }
+                      }}
+                    >
+                      Run
+                    </Button>
+                  </div>
+                </Field>
+                <Field label="Captured output">
+                  <textarea
+                    className="input min-h-24 bg-slate-950 font-mono text-xs text-slate-100"
+                    value={s.terminal?.output || ""}
+                    placeholder="Captured stdout/stderr…"
+                    onChange={(e) => onLocal({
+                      terminal: {
+                        command: s.terminal?.command || "",
+                        output: e.target.value,
+                        prompt: s.terminal?.prompt || "$",
+                        cwd: s.terminal?.cwd || "",
+                        window_title: s.terminal?.window_title || "",
+                        lang: s.terminal?.lang || "bash",
+                        exit_code: s.terminal?.exit_code ?? 0,
+                        type_command: s.terminal?.type_command ?? true,
+                        highlights: s.terminal?.highlights ?? [],
+                      },
+                    })}
+                    onBlur={() => s.terminal && onSave({ terminal: s.terminal })}
+                  />
+                </Field>
+              </>
+            )}
           </div>
 
           <div className="space-y-3">
-            <Field label={s.type === "step" ? "Narration (spoken during before/during frames)" : "Narration"}>
+            <Field label={s.type === "step" ? "Narration (spoken during before/during frames)" : s.type === "terminal" ? "Narration (spoken during live command typing)" : "Narration"}>
               <textarea className="input min-h-28 text-sm leading-relaxed" {...text("narration")} placeholder="What the narrator says…" />
             </Field>
-            {s.type === "step" && (
-              <Field label="After narration (spoken on the result frame)">
+            {(s.type === "step" || s.type === "terminal") && (
+              <Field label={s.type === "terminal" ? "After narration (spoken while output lines are spotlighted)" : "After narration (spoken on the result frame)"}>
                 <textarea className="input min-h-20 text-sm leading-relaxed" {...text("after_narration")} />
               </Field>
             )}
@@ -302,7 +426,7 @@ function SegmentCard({ p, s, i, last, speed, onLocal, onSave, onMove, onDelete, 
       <div className="relative flex h-6 items-center justify-center">
         {adding ? (
           <div className="z-10 flex gap-1 rounded-lg border border-zinc-200 bg-white p-1 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
-            {(["card", "slide", "step"] as SegType[]).map((t) => (
+            {(["card", "slide", "step", "terminal"] as SegType[]).map((t) => (
               <Button key={t} size="sm" variant="ghost" disabled={t === "slide" && !p.slides.length} onClick={() => { onInsert(t); setAdding(false); }}>
                 {TYPE_META[t].label}
               </Button>
