@@ -115,7 +115,7 @@ def run_terminal_command(
     child_env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("DEMOLAB_IPC_TOKEN", "DEMOLAB_SIDECAR_TOKEN", "DEMOLAB_API_BASE")
+        if not k.startswith("DEMOLAB_")
     }
     proc = subprocess.run(
         eff_cmd,
