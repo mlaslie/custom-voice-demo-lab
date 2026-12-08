@@ -32,8 +32,10 @@ UI buttons, or URLs that were not verified.
 - `slides` (Scenario 1 & 2): In-AGY created slides or user-provided slides (Google Slides URL/ID, `.pptx`, `.pdf`)
   paired with AGY session context and user directions.
 - `website` (Scenario 3): Live website walkthrough (e.g. `https://console.cloud.google.com`, SaaS console, or
-  `localhost` app) orchestrated 100% inside Antigravity's built-in `browser` subagent — after running the
-  3-layer preflight & active-identity probe (`record_web_auth`) and confirm/switch gate:
+  `localhost` app) orchestrated 100% inside Antigravity's built-in `browser` subagent. Supports **two live capture modes** (`web_capture_mode` — always ask the user to choose when unset):
+  - **`live_video` (Live Data Entry / Interactive)**: Shows live typing (`live_entry.kind="type"`), option selection (`live_entry.kind="select"`), cursor glide + click ripple (`live_entry.kind="click"`), rapid multi-frame `during` bursts, and/or real `.mp4`/`.webm` clips (`clip_path`) — with spotlight `highlight` callouts composited cleanly on every narrated input, option, or output.
+  - **`screenshots` (Annotated Screenshots)**: Crisp key-state 16:9 screenshots (`before`, optional silent `ff`, `result`) with Google-styled spotlight `highlight` boxes and smooth transitions/zooms.
+  Run the 3-layer preflight & active-identity probe (`record_web_auth`) and confirm/switch gate before writing the script or capturing frames:
   - `confirm_account`: active session detected (or `target_account` mismatched) — ask the user to confirm
     (`confirm_web_auth`) or switch accounts (`prepare_web_auth_switch`) before capturing frames.
   - `login_required`: auth wall detected (`idp_blocked`, `login_url`, `dom_login_form`, `http_auth`) — pause on
@@ -104,7 +106,9 @@ with optional `weight` (relative timing share when multiple frames share a phase
 (`{"x": 0.12, "y": 0.25, "w": 0.45, "h": 0.18, "label": "Active endpoint"}`), `zoom_to`, or `phase="ff"` +
 `ff_what` / `ff_elapsed` for a silent fast-forward bridge played AFTER setup narration and BEFORE result reveal.
 
-### Visual-Audio Synchronization & Fast-Forward Rules
+### Visual-Audio Synchronization, Mandatory Highlights & Fast-Forward Rules
+- **Highlight Every Narrated Option, Input & Output (Both Modes)**: Whenever the narrator talks about a specific UI control, dropdown option, form field, or rendered output, attach a tight, accurately positioned `highlight` box (`{"x": ..., "y": ..., "w": ..., "h": ..., "label": "<Exact UI label>"}`) on that frame so the viewer's eye locks straight onto it. Post-render QA verifies highlight coverage and checks that visual labels align with spoken narration!
+- **Live Data Entry (`web_capture_mode="live_video"`)**: For typing, selecting options, or clicking controls in `live_video` mode, include either (a) `live_entry` (`{"kind": "type"|"select"|"click", "text": "...", "option": "...", "target_box": {...}}`), (b) a real `.mp4`/`.webm` `clip_path`, or (c) a rapid multi-frame `during` burst captured mid-interaction in the built-in browser — always paired with a clear `highlight` callout.
 - **1 Beat = 1 Step (or Proportional `weight`)**: Prefer 1 clean action screen + 1 result screen per `step` segment so
   what the narrator describes is 100% visible on screen the entire time. If a `step` shows 2–3 screens during `narration`,
   set `"weight"` on each frame proportional to the word count describing that screen (e.g. `0.2` for a quick menu open

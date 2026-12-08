@@ -14,13 +14,17 @@ from __future__ import annotations
 import base64
 import io
 import pathlib
+import shutil
+import subprocess
 import time
 import urllib.parse
 
 from PIL import Image
 
 from . import config, store
-from .models import Check, HighlightBox, Project, StepFrame, WebAuth, WebAuthStatus, new_id
+from .models import Check, HighlightBox, LiveEntry, Project, StepFrame, WebAuth, WebAuthStatus, new_id
+
+_VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v"}
 
 W, H = 1920, 1080
 
@@ -410,58 +414,23 @@ def record_web_auth(
     return store.mutate(pid, apply)
 
 
-def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
-    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
-    def apply(p: Project):
-        seg = p.segment(seg_id)
-        if seg.type != "step":
-            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
-        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
-        if idx < 0:
-            raise KeyError(frame_id)
-        cur = seg.frames[idx].model_dump()
-        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
-            if k not in changes:
-                continue
-            val = changes[k]
-            if k == "weight":
-                cur[k] = max(0.1, float(val if val is not None else 1.0))
-            elif k == "ff_elapsed":
-                cur[k] = max(0.0, float(val if val is not None else 0.0))
-            elif k in ("highlight", "zoom_to"):
-                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
-            elif k in ("caption", "ff_what"):
-                cur[k] = str(val or "").strip()
-            else:
-                cur[k] = val
-        seg.frames[idx] = StepFrame.model_validate(cur)
-
-    return store.mutate(pid, apply)
-
-
-def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
-    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
-    frames_dir = store.sub(pid, "frames")
-    removed_file: list[str] = []
-
-    def apply(p: Project):
-        seg = p.segment(seg_id)
-        if seg.type != "step":
-            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
-        target = next((f for f in seg.frames if f.id == frame_id), None)
-        if target is None:
-            raise KeyError(frame_id)
-        removed_file.append(target.file)
-        seg.frames = [f for f in seg.frames if f.id != frame_id]
-        p.checks = [c for c in p.checks if c.segment_id != seg_id]
-        if seg.frames:
-            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
-
-    updated = store.mutate(pid, apply)
-    for fname in removed_file:
-        if fname:
-            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
-    return updated
+def _extract_clip_poster(clip_file: pathlib.Path, out_png: pathlib.Path) -> None:
+    """Extract a crisp 16:9 poster frame from a live video clip using ffmpeg."""
+    tmp = out_png.with_suffix(".raw.png")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(clip_file),
+                "-frames:v", "1",
+                str(tmp),
+            ],
+            check=True,
+        )
+        with Image.open(tmp) as im:
+            _fit_1080p(im).save(out_png, format="PNG")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def confirm_web_auth(pid: str, target_account: str = "") -> Project:
@@ -481,60 +450,6 @@ def confirm_web_auth(pid: str, target_account: str = "") -> Project:
         p.has_login = True
 
     return store.mutate(pid, apply)
-
-
-def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
-    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
-    def apply(p: Project):
-        seg = p.segment(seg_id)
-        if seg.type != "step":
-            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
-        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
-        if idx < 0:
-            raise KeyError(frame_id)
-        cur = seg.frames[idx].model_dump()
-        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
-            if k not in changes:
-                continue
-            val = changes[k]
-            if k == "weight":
-                cur[k] = max(0.1, float(val if val is not None else 1.0))
-            elif k == "ff_elapsed":
-                cur[k] = max(0.0, float(val if val is not None else 0.0))
-            elif k in ("highlight", "zoom_to"):
-                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
-            elif k in ("caption", "ff_what"):
-                cur[k] = str(val or "").strip()
-            else:
-                cur[k] = val
-        seg.frames[idx] = StepFrame.model_validate(cur)
-
-    return store.mutate(pid, apply)
-
-
-def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
-    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
-    frames_dir = store.sub(pid, "frames")
-    removed_file: list[str] = []
-
-    def apply(p: Project):
-        seg = p.segment(seg_id)
-        if seg.type != "step":
-            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
-        target = next((f for f in seg.frames if f.id == frame_id), None)
-        if target is None:
-            raise KeyError(frame_id)
-        removed_file.append(target.file)
-        seg.frames = [f for f in seg.frames if f.id != frame_id]
-        p.checks = [c for c in p.checks if c.segment_id != seg_id]
-        if seg.frames:
-            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
-
-    updated = store.mutate(pid, apply)
-    for fname in removed_file:
-        if fname:
-            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
-    return updated
 
 
 def switch_web_auth(
@@ -599,69 +514,15 @@ def reset_web_auth(pid: str, clear_target: bool = False, notes: str = "Reset in 
     return store.mutate(pid, apply)
 
 
-def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
-    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
-    def apply(p: Project):
-        seg = p.segment(seg_id)
-        if seg.type != "step":
-            raise ValueError(f"Segment {seg_id} is type {seg.type!r}; only 'step' segments have browser frames.")
-        idx = next((i for i, f in enumerate(seg.frames) if f.id == frame_id), -1)
-        if idx < 0:
-            raise KeyError(frame_id)
-        cur = seg.frames[idx].model_dump()
-        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
-            if k not in changes:
-                continue
-            val = changes[k]
-            if k == "weight":
-                cur[k] = max(0.1, float(val if val is not None else 1.0))
-            elif k == "ff_elapsed":
-                cur[k] = max(0.0, float(val if val is not None else 0.0))
-            elif k in ("highlight", "zoom_to"):
-                cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
-            elif k in ("caption", "ff_what"):
-                cur[k] = str(val or "").strip()
-            else:
-                cur[k] = val
-        seg.frames[idx] = StepFrame.model_validate(cur)
-
-    return store.mutate(pid, apply)
-
-
-def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
-    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
-    frames_dir = store.sub(pid, "frames")
-    removed_file: list[str] = []
-
-    def apply(p: Project):
-        seg = p.segment(seg_id)
-        if seg.type != "step":
-            raise ValueError(f"Segment {seg_id} is type {seg.type!r}.")
-        target = next((f for f in seg.frames if f.id == frame_id), None)
-        if target is None:
-            raise KeyError(frame_id)
-        removed_file.append(target.file)
-        seg.frames = [f for f in seg.frames if f.id != frame_id]
-        p.checks = [c for c in p.checks if c.segment_id != seg_id]
-        if seg.frames:
-            p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
-
-    updated = store.mutate(pid, apply)
-    for fname in removed_file:
-        if fname:
-            (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
-    return updated
-
-
 def record_step_frames(
     pid: str,
     seg_id: str,
     frames_in: list[dict],
     append: bool = False,
 ) -> Project:
-    """Ingest 1+ screenshots captured by the built-in browser for a `step` segment."""
+    """Ingest 1+ screenshots and/or live video clips captured by the built-in browser for a `step` segment."""
     if not frames_in:
-        raise ValueError("Provide at least one captured screenshot in `frames`.")
+        raise ValueError("Provide at least one captured screenshot or video clip in `frames`.")
 
     p0 = store.get(pid)
     seg0 = p0.segment(seg_id)
@@ -675,17 +536,34 @@ def record_step_frames(
     for offset, raw in enumerate(frames_in):
         raw_b64 = str(raw.get("image_b64") or raw.get("data_url") or raw.get("screenshot_b64") or "").strip()
         src_str = str(raw.get("path") or raw.get("file") or "").strip()
-        if not raw_b64 and not src_str:
+        clip_str = str(raw.get("clip_path") or raw.get("video_path") or raw.get("clip") or "").strip()
+        if not raw_b64 and not src_str and not clip_str:
             raise ValueError(
-                f"Frame {offset + 1} is missing `path` (local screenshot file path) or `image_b64` / `data_url`."
+                f"Frame {offset + 1} is missing `path`, `image_b64` / `data_url`, or `clip_path`."
             )
 
         fid = new_id("frm_")
         out_name = f"{seg_id}_{start_idx + offset + 1:02d}_{fid[-6:]}.png"
+        clip_name = ""
+
+        if clip_str:
+            csrc = pathlib.Path(clip_str).expanduser()
+            if not csrc.is_file():
+                cand = frames_dir / csrc.name
+                if cand.is_file():
+                    csrc = cand
+                else:
+                    raise FileNotFoundError(f"Video clip file not found: {csrc}")
+            ext = csrc.suffix.lower()
+            if ext not in _VIDEO_EXTS:
+                raise ValueError(f"Unsupported video clip format {ext!r}; expected one of {sorted(_VIDEO_EXTS)}.")
+            clip_name = f"{seg_id}_{start_idx + offset + 1:02d}_{fid[-6:]}{ext}"
+            shutil.copy2(csrc, frames_dir / clip_name)
+
         if raw_b64:
             im = _decode_image_b64(raw_b64)
             _fit_1080p(im).save(frames_dir / out_name, format="PNG")
-        else:
+        elif src_str:
             src = pathlib.Path(src_str).expanduser()
             if not src.is_file():
                 cand = frames_dir / src.name
@@ -695,9 +573,25 @@ def record_step_frames(
                     raise FileNotFoundError(f"Screenshot file not found: {src}")
             with Image.open(src) as im:
                 _fit_1080p(im).save(frames_dir / out_name, format="PNG")
+        elif clip_name:
+            _extract_clip_poster(frames_dir / clip_name, frames_dir / out_name)
 
         hl = HighlightBox.model_validate(raw["highlight"]) if raw.get("highlight") else None
         zm = HighlightBox.model_validate(raw["zoom_to"]) if raw.get("zoom_to") else None
+        le = LiveEntry.model_validate(raw["live_entry"]) if raw.get("live_entry") else None
+        # Ensure live_entry interactions always carry a visible highlight callout on their target box.
+        if le is not None and hl is None and le.target_box is not None:
+            hl_label = le.target_box.label or le.option or (le.text[:40] if le.text else "")
+            hl = HighlightBox(
+                x=le.target_box.x,
+                y=le.target_box.y,
+                w=le.target_box.w,
+                h=le.target_box.h,
+                label=hl_label,
+            )
+        elif le is not None and le.target_box is None and hl is not None:
+            le = le.model_copy(update={"target_box": hl})
+
         ff_w = str(raw.get("ff_what") or "").strip()
         raw_phase = str(raw.get("phase") or "").strip()
         eff_phase = raw_phase or ("ff" if ff_w else "during")
@@ -705,11 +599,13 @@ def record_step_frames(
             StepFrame(
                 id=fid,
                 file=out_name,
+                clip=clip_name,
                 phase=eff_phase,  # type: ignore[arg-type]
                 caption=str(raw.get("caption") or "").strip(),
                 weight=max(0.1, float(raw.get("weight") or 1.0)),
                 highlight=hl,
                 zoom_to=zm,
+                live_entry=le,
                 ff_what=ff_w,
                 ff_elapsed=float(raw.get("ff_elapsed") or 0),
             )
@@ -720,6 +616,8 @@ def record_step_frames(
         if not append:
             for old in s.frames:
                 (frames_dir / old.file).unlink(missing_ok=True)
+                if old.clip:
+                    (frames_dir / old.clip).unlink(missing_ok=True)
             s.frames = built
         else:
             s.frames.extend(built)
@@ -730,7 +628,7 @@ def record_step_frames(
 
 
 def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Project:
-    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, or `highlight` on a frame."""
+    """Update visual timing (`weight`), `phase`, `caption`, fast-forward metadata, `highlight`, `zoom_to`, or `live_entry`."""
     def apply(p: Project):
         seg = p.segment(seg_id)
         if seg.type != "step":
@@ -739,7 +637,7 @@ def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Pr
         if idx < 0:
             raise KeyError(frame_id)
         cur = seg.frames[idx].model_dump()
-        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to"):
+        for k in ("phase", "caption", "ff_what", "ff_elapsed", "weight", "highlight", "zoom_to", "live_entry"):
             if k not in changes:
                 continue
             val = changes[k]
@@ -749,6 +647,8 @@ def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Pr
                 cur[k] = max(0.0, float(val if val is not None else 0.0))
             elif k in ("highlight", "zoom_to"):
                 cur[k] = HighlightBox.model_validate(val).model_dump() if val else None
+            elif k == "live_entry":
+                cur[k] = LiveEntry.model_validate(val).model_dump() if val else None
             elif k in ("caption", "ff_what"):
                 cur[k] = str(val or "").strip()
             else:
@@ -759,9 +659,9 @@ def update_step_frame(pid: str, seg_id: str, frame_id: str, changes: dict) -> Pr
 
 
 def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
-    """Delete a captured frame from a `step` segment and remove its PNG from disk."""
+    """Delete a captured frame from a `step` segment and remove its image/clip from disk."""
     frames_dir = store.sub(pid, "frames")
-    removed_file: list[str] = []
+    removed_files: list[str] = []
 
     def apply(p: Project):
         seg = p.segment(seg_id)
@@ -770,14 +670,17 @@ def delete_step_frame(pid: str, seg_id: str, frame_id: str) -> Project:
         target = next((f for f in seg.frames if f.id == frame_id), None)
         if target is None:
             raise KeyError(frame_id)
-        removed_file.append(target.file)
+        if target.file:
+            removed_files.append(target.file)
+        if target.clip:
+            removed_files.append(target.clip)
         seg.frames = [f for f in seg.frames if f.id != frame_id]
         p.checks = [c for c in p.checks if c.segment_id != seg_id]
         if seg.frames:
             p.checks.append(Check(segment_id=seg_id, index=0, ok=True, shot=seg.frames[-1].file))
 
     updated = store.mutate(pid, apply)
-    for fname in removed_file:
+    for fname in removed_files:
         if fname:
             (frames_dir / pathlib.Path(fname).name).unlink(missing_ok=True)
     return updated
@@ -868,10 +771,19 @@ def check_readiness(p: Project) -> dict:
             "No grounded research items saved (`save_research`). Ensure every technical claim is backed by docs, blogs, or slides."
         )
 
+    web_capture_mode_required = bool(needs_web_auth and not p.web_capture_mode)
+    if web_capture_mode_required:
+        warnings.append(
+            "Live website demo mode (`web_capture_mode`) has not been selected yet — ask the user to choose "
+            "`live_video` (live data entry / interactive typing & selection) or `screenshots` (annotated screenshots)."
+        )
+
+    missing_highlights: list[dict] = []
     for s in steps:
         if not s.frames:
             continue
         act_f = [f for f in s.frames if f.phase not in ("result", "ff") and not f.ff_what.strip()]
+        res_f = [f for f in s.frames if f.phase == "result"]
         ff_f = [f for f in s.frames if f.phase == "ff" or bool(f.ff_what.strip())]
         if len(act_f) >= 3 and len({round(float(f.weight or 1.0), 2) for f in act_f}) == 1 and len(s.narration.split()) >= 35:
             warnings.append(
@@ -882,6 +794,27 @@ def check_readiness(p: Project) -> dict:
             warnings.append(
                 f"Step '{s.title or s.id}' declares `ff=True` in actions without a fast-forward frame (`phase='ff'` / `ff_what`)."
             )
+        # Mandatory highlight readiness check (applies to BOTH live_video and screenshots modes)
+        if s.narration.strip() and act_f and not any(f.highlight is not None for f in act_f):
+            missing_highlights.append({"segment_id": s.id, "title": s.title or s.id, "phase": "action"})
+            warnings.append(
+                f"Step '{s.title or s.id}' action frame(s) lack a `highlight` box — highlight the specific UI option or field the narrator describes."
+            )
+        if s.after_narration.strip() and res_f and not any(f.highlight is not None for f in res_f):
+            missing_highlights.append({"segment_id": s.id, "title": s.title or s.id, "phase": "result"})
+            warnings.append(
+                f"Step '{s.title or s.id}' result frame(s) lack a `highlight` box — highlight the output or confirmation the narrator calls out."
+            )
+        # Live data-entry mode check
+        if p.web_capture_mode == "live_video":
+            has_interactive_action = any(a.op in ("fill", "click", "press", "hover", "scroll") for a in s.actions)
+            during_count = sum(1 for f in act_f if f.phase == "during")
+            has_live_motion = any(bool(f.clip) or f.live_entry is not None for f in act_f) or during_count >= 2
+            if has_interactive_action and not has_live_motion:
+                warnings.append(
+                    f"Step '{s.title or s.id}' is in `live_video` mode with interactive actions but only static screenshots — "
+                    "attach `live_entry` (typing/select/click animation), a `clip_path` recording, or a multi-frame `during` burst."
+                )
 
     return {
         "ready": len(blockers) == 0,
@@ -893,5 +826,8 @@ def check_readiness(p: Project) -> dict:
         "research_count": len(p.research),
         "step_count": len(steps),
         "web_auth_status": p.web_auth.status,
+        "web_capture_mode": p.web_capture_mode,
+        "web_capture_mode_required": web_capture_mode_required,
         "missing_step_frames": missing_frames,
+        "missing_highlights": missing_highlights,
     }

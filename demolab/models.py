@@ -17,6 +17,8 @@ def new_id(prefix: str = "") -> str:
 
 
 Scenario = Literal["slides", "website", "hybrid"]
+WebCaptureMode = Literal["", "live_video", "screenshots"]
+LiveEntryKind = Literal["type", "select", "click", "hover", "scroll"]
 SourceKind = Literal["url", "repo", "pptx", "pdf", "gslides", "text", "session"]
 Resolution = Literal["1080p", "4k"]
 ProjectResolution = Literal["", "1080p", "4k"]
@@ -24,6 +26,21 @@ RESOLUTION_DIMS: dict[Resolution, tuple[int, int]] = {
     "1080p": (1920, 1080),
     "4k": (3840, 2160),
 }
+
+
+def normalize_web_capture_mode(value: str | None) -> WebCaptureMode:
+    """Normalize live website capture mode strings to '', 'live_video', or 'screenshots'."""
+    raw = (value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not raw:
+        return ""
+    if raw in ("live_video", "live", "interactive", "live_entry", "live_data_entry", "data_entry", "video", "typing"):
+        return "live_video"
+    if raw in ("screenshots", "screenshot", "annotated_screenshots", "stills", "static"):
+        return "screenshots"
+    raise ValueError(
+        f"Unsupported web_capture_mode {value!r}; expected 'live_video' (live data entry / interactive) "
+        "or 'screenshots' (annotated screenshots)."
+    )
 
 
 def normalize_resolution(value: str | None, default: Resolution = "1080p") -> Resolution:
@@ -109,15 +126,26 @@ class HighlightBox(BaseModel):
         return nx, ny, nw, nh
 
 
+class LiveEntry(BaseModel):
+    """Live data-entry / interactive UI overlay rendered in `live_video` mode (cursor motion, click ripple, typing, selection)."""
+    kind: LiveEntryKind = "click"
+    text: str = ""                             # text progressively typed into a field (kind="type")
+    option: str = ""                           # option label highlighted/selected (kind="select" | "click")
+    target_box: HighlightBox | None = None     # target input/dropdown/button; falls back to StepFrame.highlight
+    cursor_from: list[float] | None = None     # optional normalized [x, y] cursor origin (0..1)
+
+
 class StepFrame(BaseModel):
-    """A 1080p frame captured from Antigravity's built-in browser for a live website step."""
+    """A 1080p/4K frame (or live video clip) captured from the host's built-in browser for a live website step."""
     id: str = Field(default_factory=lambda: new_id("frm_"))
-    file: str                                                  # filename under projects/<pid>/frames/
+    file: str                                                  # poster/still PNG filename under projects/<pid>/frames/
+    clip: str = ""                                             # optional .mp4/.webm clip filename under projects/<pid>/frames/
     phase: Literal["before", "during", "ff", "result"] = "during"
     caption: str = ""
     weight: float = 1.0                                        # relative timing share within phase (e.g. 0.3 vs 0.7)
     highlight: HighlightBox | None = None
     zoom_to: HighlightBox | None = None
+    live_entry: LiveEntry | None = None                        # live typing / option selection / click animation metadata
     ff_what: str = ""                                          # optional fast-forward banner label
     ff_elapsed: float = 0                                      # simulated/actual wait seconds shown on banner
 
@@ -200,6 +228,7 @@ class Project(BaseModel):
     id: str = Field(default_factory=lambda: new_id("prj_"))
     name: str
     scenario: Scenario = "slides"
+    web_capture_mode: WebCaptureMode = ""  # "" (unset) | "live_video" (live data entry) | "screenshots" (annotated)
     base_url: str = ""
     goal: str = ""             # what the demo should show, in the author's words
     brief: str = ""            # session + user context the script is built around

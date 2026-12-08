@@ -39,6 +39,7 @@ import {
   type RenderDetail,
   type Scenario,
   type Settings,
+  type WebCaptureMode,
 } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import DriveFolderModal, { type DriveDestination } from "../components/DriveFolderModal";
@@ -143,6 +144,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
   const [webDemoOpen, setWebDemoOpen] = useState(false);
   const [webDemoName, setWebDemoName] = useState("");
   const [webDemoUrl, setWebDemoUrl] = useState("");
+  const [webDemoMode, setWebDemoMode] = useState<WebCaptureMode>("live_video");
   const [webDemoGoal, setWebDemoGoal] = useState("");
   const [webDemoAccount, setWebDemoAccount] = useState("");
   const [webDemoBusy, setWebDemoBusy] = useState(false);
@@ -247,6 +249,7 @@ export default function Projects({ settings }: { settings: Settings | null }) {
       const created = await api.createProject({
         name: derivedTitle,
         scenario: "website",
+        web_capture_mode: webDemoMode || "live_video",
         base_url: normalizedUrl,
         goal: goalText,
         brief: goalText,
@@ -255,17 +258,23 @@ export default function Projects({ settings }: { settings: Settings | null }) {
       const browserDesc = isMcpAppHost()
         ? "Claude Desktop's built-in browser"
         : "Antigravity's built-in `browser` subagent";
+      const modeDesc =
+        webDemoMode === "screenshots"
+          ? "Annotated Screenshots mode (`web_capture_mode='screenshots'`: crisp key-state screenshots with spotlight highlights on every narrated option or output)"
+          : "Live Data Entry mode (`web_capture_mode='live_video'`: live typing, option selection, cursor motion/ripples, or clips, with spotlight highlights on every narrated option or output)";
       const prompt =
-        `Run a Web UI demonstration for project "${created.name}" (${created.id}) at ${normalizedUrl}. ` +
+        `Run a Web UI demonstration for project "${created.name}" (${created.id}) at ${normalizedUrl} using ${modeDesc}. ` +
         `Goal: ${goalText}${acctText ? ` Expected account/org: "${acctText}".` : ""}\n\n` +
         `Prior to starting the demo, launch ${browserDesc} to ${normalizedUrl}: ` +
         `if not logged in, leave the Browser pane on the login screen so I can log in, then do a quick check once I'm logged in; ` +
         `if already logged in, ask me to confirm whether the currently logged-in account is correct (record_web_auth -> confirm_web_auth), ` +
-        `do a quick check, and then move on to researching, authoring, capturing step frames, and rendering the demo.`;
+        `do a quick check, and then move on to researching, authoring, capturing step frames with mandatory highlight callouts, rendering, ` +
+        `and completing mandatory post-render visual QA (inspect_render_qa -> record_render_qa) before returning the final video.`;
       await sendToHostAgent(prompt).catch(() => false);
       setWebDemoOpen(false);
       setWebDemoName("");
       setWebDemoUrl("");
+      setWebDemoMode("live_video");
       setWebDemoGoal("");
       setWebDemoAccount("");
       nav(`/projects/${created.id}?tab=rehearse`);
@@ -792,6 +801,8 @@ export default function Projects({ settings }: { settings: Settings | null }) {
                     </Badge>
                   )}
                   <Badge tone={scen.tone}>{scen.label}</Badge>
+                  {p.web_capture_mode === "live_video" && <Badge tone="violet">Live Entry</Badge>}
+                  {p.web_capture_mode === "screenshots" && <Badge tone="zinc">Screenshots</Badge>}
                   <button
                     type="button"
                     onClick={() => void handleToggleSingleArchive(p)}
@@ -1092,6 +1103,56 @@ export default function Projects({ settings }: { settings: Settings | null }) {
               />
             </Field>
           </div>
+
+          <fieldset className="space-y-1.5">
+            <legend className="label">Live demo capture mode *</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label
+                className={`flex cursor-pointer items-start gap-2 rounded-xl border p-2.5 text-xs transition ${
+                  webDemoMode === "live_video"
+                    ? "border-brand-500 bg-brand-50/70 dark:border-brand-500 dark:bg-brand-950/30"
+                    : "border-zinc-200 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800/50"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="web-demo-mode"
+                  value="live_video"
+                  checked={webDemoMode === "live_video"}
+                  onChange={() => setWebDemoMode("live_video")}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="block font-semibold text-zinc-900 dark:text-zinc-100">Live Data Entry</span>
+                  <span className="mt-0.5 block text-[11px] text-zinc-500">
+                    Shows live typing, option selection, cursor motion &amp; click ripples, with spotlight highlights.
+                  </span>
+                </span>
+              </label>
+              <label
+                className={`flex cursor-pointer items-start gap-2 rounded-xl border p-2.5 text-xs transition ${
+                  webDemoMode === "screenshots"
+                    ? "border-brand-500 bg-brand-50/70 dark:border-brand-500 dark:bg-brand-950/30"
+                    : "border-zinc-200 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800/50"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="web-demo-mode"
+                  value="screenshots"
+                  checked={webDemoMode === "screenshots"}
+                  onChange={() => setWebDemoMode("screenshots")}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="block font-semibold text-zinc-900 dark:text-zinc-100">Annotated Screenshots</span>
+                  <span className="mt-0.5 block text-[11px] text-zinc-500">
+                    Crisp key-state screenshots with spotlight highlights and smooth transitions.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
 
           <Field label="What should the Web UI demo walk through?">
             <textarea

@@ -141,6 +141,16 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
     ...(needsWeb
       ? [
           {
+            ok: Boolean(p.web_capture_mode),
+            label:
+              p.web_capture_mode === "live_video"
+                ? "Live demo mode: Live Data Entry (typing / selection + highlights)"
+                : p.web_capture_mode === "screenshots"
+                  ? "Live demo mode: Annotated Screenshots (key-state + highlights)"
+                  : "Live demo mode not chosen yet (choose Live Data Entry or Annotated Screenshots)",
+            soft: true,
+          },
+          {
             ok: authOk,
             label: authCheckLabel,
             fix: (
@@ -158,6 +168,15 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
             ok: steps.every((x) => (x.frames?.length ?? 0) > 0),
             label: `Every web step has captured AGY Browser frames (${steps.filter((x) => (x.frames?.length ?? 0) > 0).length}/${steps.length})`,
             fix: <button type="button" className="underline" onClick={() => goto("rehearse")}>AGY Browser tab</button>,
+          },
+          {
+            ok: (readiness?.missing_highlights?.length ?? 0) === 0,
+            label:
+              (readiness?.missing_highlights?.length ?? 0) === 0
+                ? "Narrated live steps have highlight callouts"
+                : `${readiness?.missing_highlights?.length} live step phase(s) missing highlight callouts`,
+            fix: <button type="button" className="underline" onClick={() => goto("rehearse")}>Add highlights in Browser tab</button>,
+            soft: true,
           },
         ]
       : []),
@@ -292,7 +311,7 @@ function RenderCard({
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupRequested, setSetupRequested] = useState(false);
   const [refreshingFolders, setRefreshingFolders] = useState(false);
-  const [qaOpen, setQaOpen] = useState(r.qa_status === "failed");
+  const [qaOpen, setQaOpen] = useState(r.qa_status !== "passed");
   const [qaBusy, setQaBusy] = useState(false);
   const [sheetLightbox, setSheetLightbox] = useState<{ src: string; title: string } | null>(null);
   const sheetDlgRef = useRef<HTMLDialogElement | null>(null);

@@ -16,7 +16,17 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import __version__, agy_browser, audio_input, config, gdrive_store, gemini, jobs, pipeline, qa, script, sources, store
-from .models import Project, ProjectResolution, ResearchItem, Resolution, Scenario, Segment, WebAuth, WebAuthStatus
+from .models import (
+    Project,
+    ProjectResolution,
+    ResearchItem,
+    Resolution,
+    Scenario,
+    Segment,
+    WebAuth,
+    WebAuthStatus,
+    normalize_web_capture_mode,
+)
 
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 _RECENT_DOWNLOADS: dict[tuple[str, int], pathlib.Path] = {}
@@ -581,6 +591,7 @@ def stop_audio_capture():
 class ProjectIn(BaseModel):
     name: str
     scenario: Scenario | None = None
+    web_capture_mode: str = ""
     base_url: str = ""
     goal: str = ""
     brief: str = ""
@@ -616,6 +627,7 @@ def list_projects(status: ProjectFilterStatus = "all"):
                 "id",
                 "name",
                 "scenario",
+                "web_capture_mode",
                 "base_url",
                 "goal",
                 "resolution",
@@ -713,6 +725,7 @@ def bulk_projects(b: BulkProjectsIn):
 def create_project(b: ProjectIn):
     data = b.model_dump(exclude_none=True)
     target_acct = str(data.pop("target_account", "") or "").strip()
+    data["web_capture_mode"] = normalize_web_capture_mode(data.get("web_capture_mode"))
     if "scenario" not in data:
         data["scenario"] = "website" if b.base_url.strip() else "slides"
     if target_acct:
@@ -728,6 +741,7 @@ def get_project(pid: str) -> Project:
 class ProjectPatch(BaseModel):
     name: str | None = None
     scenario: Scenario | None = None
+    web_capture_mode: str | None = None
     base_url: str | None = None
     goal: str | None = None
     brief: str | None = None
@@ -745,6 +759,8 @@ class ProjectPatch(BaseModel):
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, b: ProjectPatch):
     changes = b.model_dump(exclude_none=True)
+    if "web_capture_mode" in changes:
+        changes["web_capture_mode"] = normalize_web_capture_mode(changes["web_capture_mode"])
     if changes.get("speed"):              # 0 = use the voice profile's speed
         changes["speed"] = config.clamp_speed(changes["speed"])
     if "archived" in changes:
@@ -998,7 +1014,13 @@ def step_frame_image(pid: str, name: str):
     f = store.pdir(pid) / "frames" / safe
     if not f.exists():
         raise KeyError(safe)
-    media = "image/png" if f.suffix.lower() == ".png" else "image/jpeg"
+    ext = f.suffix.lower()
+    media = (
+        "video/mp4" if ext == ".mp4"
+        else "video/webm" if ext == ".webm"
+        else "image/png" if ext == ".png"
+        else "image/jpeg"
+    )
     return FileResponse(f, media_type=media)
 
 

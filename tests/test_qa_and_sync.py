@@ -6,7 +6,7 @@ import wave
 from PIL import Image
 
 from demolab import agy_browser, compose, qa, store
-from demolab.models import Action, Render, Segment, StepFrame
+from demolab.models import Action, HighlightBox, Render, Segment, StepFrame
 
 
 def _make_wav(path: pathlib.Path, seconds: float, sr: int = 24000) -> pathlib.Path:
@@ -100,7 +100,7 @@ def test_single_ff_tagged_frame_splits_clean_narration_then_silent_ff_bridge(tmp
 
 
 def test_inspect_render_qa_detects_narrow_phrasing_and_builds_contact_sheet(tmp_path: pathlib.Path):
-    p = store.create(name="QA Demo", scenario="website", base_url="https://example.com")
+    p = store.create(name="QA Demo", scenario="website", web_capture_mode="screenshots", base_url="https://example.com")
     frames_dir = store.sub(p.id, "frames")
     f1 = _make_png(frames_dir / "b.png", (40, 70, 120))
     f2 = _make_png(frames_dir / "w.png", (80, 80, 40))
@@ -114,9 +114,19 @@ def test_inspect_render_qa_detects_narrow_phrasing_and_builds_contact_sheet(tmp_
         after_narration="Sharing a skill never overrides permissions on any underlying Google Drive documents.",
         actions=[Action(op="click", target="Share")],
         frames=[
-            StepFrame(file=f1.name, phase="before", caption="Share button"),
+            StepFrame(
+                file=f1.name,
+                phase="before",
+                caption="Share button",
+                highlight=HighlightBox(x=0.72, y=0.08, w=0.16, h=0.08, label="Share dialog"),
+            ),
             StepFrame(file=f2.name, phase="ff", caption="Saving share", ff_what="Updating permissions", ff_elapsed=15),
-            StepFrame(file=f3.name, phase="result", caption="Share modal"),
+            StepFrame(
+                file=f3.name,
+                phase="result",
+                caption="Share permissions modal",
+                highlight=HighlightBox(x=0.25, y=0.22, w=0.48, h=0.44, label="Sharing permissions"),
+            ),
         ],
     )
     p.segments = [seg]

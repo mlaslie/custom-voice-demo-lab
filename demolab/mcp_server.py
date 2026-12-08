@@ -46,8 +46,16 @@ mcp = MCPServer(
         "`connect_agent_platform_adc(...)` when the user wants Google Cloud Agent Platform via ADC, or call "
         f"`open_studio(page='setup')` (and in Antigravity share {SIDECAR_PILL} in chat) so they can configure "
         "credentials and choose/create a voice inside the embedded Studio panel. "
-        "2) `start_demo(..., target_account=...)` — attach slide decks and/or `base_url` (plus optional "
-        "`target_account` email/project/workspace hint). "
+        "2) `start_demo(..., web_capture_mode=..., target_account=...)` — attach slide decks and/or `base_url` "
+        "(plus optional `target_account` email/project/workspace hint). "
+        "WHEN A LIVE WEBSITE OR HYBRID DEMO IS SELECTED (`scenario='website'|'hybrid'` or `base_url` set) and the "
+        "user has not already chosen a mode, ALWAYS ASK the user which live demo mode they want before capturing: "
+        "(1) `live_video` (Live Data Entry / Interactive — shows live typing, option selection, cursor motion & click "
+        "ripples, rapid bursts, or recorded clips), or (2) `screenshots` (Annotated Screenshots — crisp key-state "
+        "screenshots with spotlight highlights and smooth transitions). Save their choice via `start_demo` or "
+        "`update_project(project_id, web_capture_mode=...)`. "
+        "BOTH modes MUST attach a `highlight` box on every narrated UI option, input field, or output so what the "
+        "narrator mentions is visually spotlighted on screen. "
         "3) MANDATORY PRE-DEMO BROWSER LOGIN & ACCOUNT GATE for any Web UI or Hybrid demo (`base_url` / "
         "`scenario='website'|'hybrid'`): PRIOR to writing the demo script or capturing demo frames, ALWAYS launch "
         "the host's built-in browser (Antigravity `browser` subagent or Claude Desktop built-in browser) to `base_url`: "
@@ -70,13 +78,15 @@ mcp = MCPServer(
         "built-in browser and save `before` / `during` / `result` screenshots via `record_step_frames(...)` "
         "(passing either `path` or `image_b64` / `data_url`). "
         "7) Verify with `check_demo_readiness(...)` and run `render(...)`. "
-        "8) MANDATORY POST-RENDER QA BEFORE RETURNING ANY VIDEO: After `render(...)` finishes, ALWAYS inspect the "
-        "rendered MP4 via `inspect_render_qa(project_id=...)` (or the `qa.contact_sheets` returned in the render "
-        "job result), visually review every contact sheet (`read_file`) to confirm (a) what the narrator is talking "
-        "about is 100% visible and unscrolled on screen, (b) fast-forward banners appear ONLY on silent in-progress "
-        "bridges (never over spoken narration or finished result screens), and (c) multi-source / cross-platform "
-        "capabilities are stated generically across all connected sources. Fix any issue and re-render before "
-        "presenting the video to the user, then record `record_render_qa(project_id=..., status='passed', ...)`."
+        "8) MANDATORY POST-RENDER VISUAL QA GATE BEFORE RETURNING ANY VIDEO: After `render(...)` finishes, ALWAYS "
+        "inspect the rendered MP4 via `inspect_render_qa(project_id=...)` (or `qa` in the render job result), "
+        "visually read EVERY contact sheet PNG (`read_file`) to confirm (a) every specific UI option, input, or "
+        "output the narrator mentions is clearly visible, unscrolled, HIGHLIGHTED accurately, and closely matches "
+        "the spoken narration, (b) in `live_video` mode live data entry / selection renders cleanly, (c) fast-forward "
+        "banners appear ONLY on silent in-progress bridges (never over spoken narration or finished result screens), "
+        "and (d) cross-platform capabilities are stated generically across all connected sources. Fix any mismatch "
+        "or missing highlight and re-render before presenting the video to the user, then record "
+        "`record_render_qa(project_id=..., status='passed', ...)`."
     ),
 )
 
@@ -98,10 +108,14 @@ def _decks(p: dict) -> list[dict]:
 
 
 def _summary(p: dict, decks: bool = False) -> dict:
+    needs_web = p.get("scenario", "slides") in ("website", "hybrid") or bool((p.get("base_url") or "").strip())
+    wcm = p.get("web_capture_mode", "")
     out = {
         "id": p["id"],
         "name": p["name"],
         "scenario": p.get("scenario", "slides"),
+        "web_capture_mode": wcm,
+        "web_capture_mode_required": bool(needs_web and not wcm),
         "base_url": p["base_url"],
         "goal": p["goal"],
         "audience": p.get("audience", ""),
@@ -165,7 +179,16 @@ def _summary(p: dict, decks: bool = False) -> dict:
 
 
 def _job(j: dict) -> dict:
-    return {k: j[k] for k in ("id", "kind", "state", "message", "result", "error")} | {"log": j["log"][-12:]}
+    out = {k: j[k] for k in ("id", "kind", "state", "message", "result", "error")} | {"log": j["log"][-12:]}
+    if j.get("kind") == "render" and j.get("state") == "done" and isinstance(j.get("result"), dict):
+        qa_info = j["result"].get("qa") or {}
+        if qa_info.get("qa_status") != "passed":
+            out["qa_gate_required"] = True
+            out["qa_next"] = (
+                qa_info.get("next")
+                or "MANDATORY: Inspect QA contact sheets (`inspect_render_qa` + `read_file`) and call `record_render_qa(status='passed')` before presenting the video to the user."
+            )
+    return out
 
 
 def _studio_route(project_id: str = "", page: str = "") -> str:
@@ -553,6 +576,7 @@ def start_demo(
     goal: str,
     brief: str,
     scenario: str = "",
+    web_capture_mode: str = "",
     audience: str = "",
     instructions: str = "",
     base_url: str = "",
@@ -568,6 +592,11 @@ def start_demo(
     2) User-provided slides + context + directions (`scenario='slides'`, pass Google Slides URL, `.pdf`, or `.pptx` in `decks`)
     3) Live website + user context + instructions (`scenario='website'`, pass `base_url` e.g. `'https://console.cloud.google.com'`)
     4) Hybrid slides + live website (`scenario='hybrid'`, pass both `decks` and `base_url`)
+
+    For live website / hybrid demos, set `web_capture_mode`:
+      - `'live_video'` — Live Data Entry / Interactive (typing, option selection, cursor motion + click ripples, rapid bursts, or video clips)
+      - `'screenshots'` — Annotated Screenshots (key-state 16:9 screenshots with spotlight highlights & smooth transitions)
+    If omitted for a website/hybrid demo, `web_capture_mode_required` is returned as `True` — ask the user which mode they want and persist it via `update_project(project_id, web_capture_mode=...)`.
 
     Pass `target_account` when the user specifies an expected email, workspace, or cloud project so the
     website preflight probe can verify whether the active browser session matches.
@@ -607,6 +636,8 @@ def start_demo(
         instructions=instructions,
         base_url=base_url,
     )
+    if web_capture_mode.strip():
+        body["web_capture_mode"] = web_capture_mode.strip()
     if target_account.strip():
         body["target_account"] = target_account.strip()
     if resolution.strip():
@@ -633,8 +664,17 @@ def start_demo(
         out["deck_problems"] = problems
     if base_url.strip() or inferred_scenario in ("website", "hybrid"):
         out["web_auth_gate_required"] = True
+        mode_prompt = (
+            "FIRST, ASK THE USER WHICH LIVE DEMO MODE THEY WANT (`web_capture_mode` is unset): "
+            "(1) `live_video` — Live Data Entry (shows live typing, option selection, cursor motion/ripples, or clips) "
+            "or (2) `screenshots` — Annotated Screenshots (crisp key-state screenshots with spotlight callouts). "
+            "Save their choice with `update_project(project_id, web_capture_mode=...)`. "
+            if not out.get("web_capture_mode")
+            else f"Live demo mode: `{out['web_capture_mode']}` (highlight every narrated option, input, or output!). "
+        )
         out["next"] = (
-            "MANDATORY STEP 1 (PRIOR TO DEMO): Launch the host's built-in browser to `base_url` right now. "
+            mode_prompt
+            + "MANDATORY STEP 1 (PRIOR TO DEMO): Launch the host's built-in browser to `base_url` right now. "
             "• If NOT logged in: call `record_web_auth(status='login_required', ...)`, keep the Browser pane open on "
             "the login page, ask the user to log in, and wait; once they log in, do a quick check on `base_url` and "
             "call `record_web_auth(status='authenticated', ...)` to move on to the demo. "
@@ -642,7 +682,8 @@ def start_demo(
             "ask the user to confirm if the currently logged-in account is correct (`confirm_web_auth` if yes, or "
             "`prepare_web_auth_switch` if they need a different account). "
             "STEP 2 (ONCE CONFIRMED): Research (`save_research`), author script (`script_guide` -> `write_script`), "
-            f"open Studio (`open_studio` / {SIDECAR_PILL}), capture live browser frames (`record_step_frames`), and `render`."
+            f"open Studio (`open_studio` / {SIDECAR_PILL}), capture live browser frames with mandatory `highlight` callouts "
+            "(`record_step_frames`), `render`, and complete mandatory post-render visual QA (`inspect_render_qa` -> `record_render_qa`)."
         )
     else:
         out["next"] = (
@@ -883,6 +924,7 @@ def update_project(
     project_id: str,
     name: str | None = None,
     scenario: str | None = None,
+    web_capture_mode: str | None = None,
     base_url: str | None = None,
     goal: str | None = None,
     brief: str | None = None,
@@ -895,12 +937,13 @@ def update_project(
     archived: bool | None = None,
     decks: list[str] | None = None,
 ) -> dict:
-    """Update project metadata, `archived` state, resolution (`'1080p'`, `'4k'`, or `''`), pacing (`speed` 0.7..1.4), `voice_style`, or attach more decks."""
+    """Update project metadata, `web_capture_mode` (`'live_video'` | `'screenshots'` | `''`), `archived` state, resolution (`'1080p'`, `'4k'`, or `''`), pacing (`speed` 0.7..1.4), `voice_style`, or attach more decks."""
     body = {
         k: v
         for k, v in dict(
             name=name,
             scenario=scenario,
+            web_capture_mode=web_capture_mode,
             base_url=base_url,
             goal=goal,
             brief=brief,
@@ -973,16 +1016,18 @@ def record_step_frames(
     frames: list[dict],
     append: bool = False,
 ) -> dict:
-    """Attach 1+ screenshots captured from the host's built-in browser (Antigravity `browser` subagent or Claude
-    Desktop built-in side-panel browser) to a `step` segment.
-    Each dict in `frames` must include either `path` OR `image_b64` / `data_url`:
+    """Attach 1+ screenshots and/or live video clips captured from the host's built-in browser to a `step` segment.
+    Each dict in `frames` must include at least one of `path`, `image_b64` / `data_url`, or `clip_path`:
       - `path`: absolute path to a local screenshot PNG/JPEG file
       - `image_b64` / `data_url`: raw base64 string or `data:image/...;base64,...` data URL when screenshots are in memory
+      - `clip_path` / `video_path`: optional local `.mp4`/`.webm` screen recording clip for `live_video` mode (played with `highlight` composited on top!)
       - `phase`: `"before"` | `"during"` | `"ff"` | `"result"` (`before`/`during` play cleanly during `narration`;
         `ff` plays as a silent fast-forward bridge right after `narration`; `result` plays during `after_narration`)
       - `caption`: short description shown in Studio
       - `weight`: optional relative timing share within a phase (e.g. `0.25` vs `0.75` to match spoken sentence length)
-      - `highlight`: optional `{"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.2, "label": "Enabled status"}` (0..1 normalized or 1920x1080 px)
+      - `highlight`: REQUIRED on every narrated option, input, or output (`{"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.2, "label": "Enabled status"}` — 0..1 normalized or 1920x1080 px)
+      - `live_entry`: optional live interaction animation for `live_video` mode:
+        `{"kind": "type"|"select"|"click"|"hover"|"scroll", "text": "Typed prompt text", "option": "Selected Option", "target_box": {...}, "cursor_from": [0.2, 0.7]}`
       - `zoom_to`: optional `{"x": ..., "y": ..., "w": ..., "h": ...}` for smooth camera zoom-in
       - `ff_what` / `ff_elapsed`: optional silent fast-forward banner text & simulated wait seconds (e.g. `25`)."""
     p_cur = client.call("GET", f"/api/projects/{project_id}")

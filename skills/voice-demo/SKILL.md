@@ -27,8 +27,15 @@ Voice Demo Lab automates high-quality **1080p (`1920×1080`)** and **4K (`3840×
 |---|---|---|
 | **1. Session-Created Slides** (`scenario="slides"`) | Slides created in this session (`gslides`, PDF, or PPTX) + session context + user instructions | 2× supersampled Google Cloud title cards + 1080p/4K slides |
 | **2. User-Provided Slides** (`scenario="slides"`) | User's Google Slides URL/ID, `.pdf`, or `.pptx` + user context & directions | 2× supersampled title cards + 1080p/4K slides + speaker notes |
-| **3. Live Website Walkthrough** (`scenario="website"`) | Website URL (e.g. `https://console.cloud.google.com` or `localhost`) + user context & instructions | Title cards + 1080p/4K live steps captured in the host's built-in browser (Antigravity `browser` subagent or Claude Desktop built-in browser) |
-| **4. Hybrid** (`scenario="hybrid"`) | Slides + live website URL + instructions | Title cards + slides + live built-in browser walkthrough steps in one timeline |
+| **3. Live Website Walkthrough** (`scenario="website"`) | Website URL (e.g. `https://console.cloud.google.com` or `localhost`) + live mode (`live_video` or `screenshots`) + user context & instructions | Title cards + 1080p/4K live steps captured in the host's built-in browser with mandatory highlight callouts on narrated options/outputs |
+| **4. Hybrid** (`scenario="hybrid"`) | Slides + live website URL + live mode (`live_video` or `screenshots`) + instructions | Title cards + slides + live built-in browser walkthrough steps in one timeline |
+
+### Live Website Demo Modes (`web_capture_mode`) — Always Ask the User When Unset
+Whenever the user requests a **live website** or **hybrid** demo and has not explicitly specified a capture style, **ALWAYS ask the user** via `ask_question` (or concise prompt) which live demo mode they want before authoring/capturing:
+1. **Live Data Entry (`web_capture_mode="live_video"`)**: Shows interactive live typing, option selection, cursor movement + click ripples, rapid multi-frame browser bursts, and/or `.mp4`/`.webm` screen clips — while spotlight-highlighting every option, field, or output the narrator describes.
+2. **Annotated Screenshots (`web_capture_mode="screenshots"`)**: Uses crisp key-state 16:9 screenshots (`before`, optional silent `ff`, `result`) with spotlight `highlight` boxes and smooth transitions/zooms around every narrated option or output.
+
+Persist the user's selection in `start_demo(..., web_capture_mode=...)` or `update_project(project_id, web_capture_mode=...)`. **Both modes require a tight, accurately labeled `highlight` box on every narrated UI option, input field, or output!**
 
 ---
 
@@ -68,6 +75,7 @@ Call `start_demo`:
 - `goal`: 1–2 sentences stating what the viewer should walk away understanding.
 - `brief`: Rich synthesis of what this AGY session built, analyzed, or discussed, plus user context.
 - `scenario`: `"slides"`, `"website"`, or `"hybrid"`.
+- `web_capture_mode`: For `"website"` or `"hybrid"` demos, pass `"live_video"` (live data entry / typing / option selection) or `"screenshots"` (annotated key-state screenshots). If omitted, `start_demo` returns `web_capture_mode_required: true` — ask the user which mode they want and save it with `update_project(project_id, web_capture_mode=...)`.
 - `base_url`: Target website URL for `"website"` or `"hybrid"` demos (e.g. `"https://console.cloud.google.com"`).
 - `target_account`: Optional expected account email, workspace, or cloud project (e.g. `"alice@example.com"` or `"demo-prod"`) so the preflight probe automatically flags an account mismatch.
 - `decks`: List of exported `.pdf` / `.pptx` paths or Google Slides URLs.
@@ -139,52 +147,63 @@ Every script must be rooted in verified technical reality—never guesswork:
 ---
 
 ### Step 7: Capture Live Website Frames in the Built-In Browser (`record_step_frames` — Layer 4)
-For projects with `step` segments (only once `web_auth.status` is `"authenticated"` or `"not_needed"`):
+For projects with `step` segments (only once `web_auth.status` is `"authenticated"` or `"not_needed"` and `web_capture_mode` is set to `"live_video"` or `"screenshots"`):
 1. Execute the step choreography in the authenticated built-in browser (Antigravity's `browser` subagent via `send_message` / `invoke_subagent(TypeName="browser", Model="flash", ...)`, or Claude Desktop's built-in side-panel browser):
-   - For each `step` segment, run the step's `actions` on the live page (`goto`, `click`, `fill`, `hover`, `scroll`, `wait_for`) and capture clean 16:9 screenshots at key moments:
-     - `"before"` / `"during"`: initial view or action setup (shown cleanly at 100% brightness during `narration`)
-     - `"ff"`: in-progress / loading screenshot played as a **silent fast-forward bridge** right *after* `narration` finishes and *before* `after_narration` begins (never use the finished `result` screenshot for `"ff"`!)
-     - `"result"`: completed outcome on screen (shown during `after_narration`)
+   - **Mandatory Highlight Rule (BOTH modes)**: Every frame shown while the narrator talks about a specific UI option, input field, button, or output MUST include a tight, accurately positioned `highlight` box (`{"x": ..., "y": ..., "w": ..., "h": ..., "label": "<Exact UI label>"}`). Visually verify each screenshot via `read_file` to place coordinates accurately!
+   - **Mode A — `web_capture_mode="live_video"` (Live Data Entry / Interactive)**:
+     - Show real data entry (typing into inputs, selecting dropdown options, clicking buttons) by attaching either:
+       - `live_entry`: `{"kind": "type"|"select"|"click", "text": "<typed text>", "option": "<selected option>", "target_box": {"x": ..., "y": ..., "w": ..., "h": ..., "label": "..."}}` (renders smooth vector cursor glide, click ripple, progressive live typing / selection HUD, AND spotlight highlight!),
+       - Rapid `during` burst screenshots captured mid-typing / mid-dropdown selection (played with crisp 60 ms transitions), and/or
+       - Real `.mp4`/`.webm` recordings via `clip_path` (composited with the `highlight` box overlaid on every frame).
+   - **Mode B — `web_capture_mode="screenshots"` (Annotated Screenshots)**:
+     - Capture clean 16:9 key-state screenshots (`"before"` / `"during"` for action setup, `"ff"` for silent fast-forward loading bridges, `"result"` for completed outputs) with spotlight `highlight` boxes and optional smooth `zoom_to` on every narrated option or result.
    - **Synchronization rule**: Prefer **1 visual beat per `step` segment** so what the narrator describes is 100% visible on screen the entire time. If a `step` includes 2–3 frames in the same phase, set `"weight"` on each frame proportional to the spoken word count describing that screen so transitions never lag behind or jump ahead of the narrator.
-2. Attach each step's screenshots via **`record_step_frames(project_id, segment_id, frames=[...])`** (providing either a local file `path` OR in-memory `image_b64` / `data_url`):
+2. Attach each step's screenshots/clips via **`record_step_frames(project_id, segment_id, frames=[...])`** (providing `path`, `image_b64` / `data_url`, or `clip_path`):
    ```json
    [
      {
-       "path": "/abs/path/to/step1_before.png",
+       "path": "/abs/path/to/step1_input.png",
        "phase": "before",
-       "caption": "Cloud Healthcare API library page"
+       "caption": "Enter prompt in Prompt Optimizer",
+       "highlight": {"x": 0.14, "y": 0.24, "w": 0.56, "h": 0.22, "label": "Target Prompt"},
+       "live_entry": {
+         "kind": "type",
+         "text": "Summarize this customer support ticket in 3 bullet points.",
+         "target_box": {"x": 0.14, "y": 0.24, "w": 0.56, "h": 0.22, "label": "Target Prompt"}
+       }
      },
      {
-       "path": "/abs/path/to/step1_enabling.png",
+       "path": "/abs/path/to/step1_running.png",
        "phase": "ff",
-       "caption": "Enabling Cloud Healthcare API",
-       "ff_what": "Provisioning FHIR dataset",
-       "ff_elapsed": 45
+       "caption": "Optimizing prompt",
+       "ff_what": "Running Prompt Optimizer",
+       "ff_elapsed": 25
      },
      {
        "path": "/abs/path/to/step1_result.png",
        "phase": "result",
-       "caption": "FHIR R4 store active",
-       "highlight": {"x": 0.18, "y": 0.28, "w": 0.52, "h": 0.22, "label": "FHIR R4 Store Active"},
-       "zoom_to": {"x": 0.15, "y": 0.22, "w": 0.60, "h": 0.35}
+       "caption": "Optimized prompt and evaluation scores",
+       "highlight": {"x": 0.50, "y": 0.24, "w": 0.44, "h": 0.42, "label": "Optimized Output"},
+       "zoom_to": {"x": 0.46, "y": 0.20, "w": 0.50, "h": 0.50}
      }
    ]
    ```
 
 ---
 
-### Step 8: Readiness Check, Render & Mandatory Post-Render Video QA (`check_demo_readiness` -> `render` -> `inspect_render_qa` -> `record_render_qa`)
+### Step 8: Readiness Check, Render & Mandatory Post-Render Visual QA (`check_demo_readiness` -> `render` -> `inspect_render_qa` -> `record_render_qa`)
 1. Call `get_project(project_id)` first to pick up any line edits or pacing tweaks the user made in Voice Demo Studio.
-2. Call `check_demo_readiness(project_id)` and resolve all `blockers` AND any multi-frame sync / fast-forward `warnings`.
-3. Call `render(project_id, resolution="1080p" | "4k", wait=True)` (or `wait=False` + `get_job` for longer videos). Every render automatically generates a post-render QA report and numbered MP4 **QA Contact Sheets** (`qa.contact_sheets`).
-4. **MANDATORY POST-RENDER QA LOOP (Never skip before returning a video to the user)**:
-   - Call `inspect_render_qa(project_id, render_index=0)` (or inspect `result["qa"]` from `render` / `get_job`) and visually read **every PNG in `contact_sheets`** via `read_file`.
-   - Verify across every single visual span:
-     1. **Visual-Audio Sync**: Everything the narrator talks about in `spoken_during` is 100% visible, legible, and unscrolled on that exact frame (no wrong dialog, no lagging menu, no clipped slide or scrolled-off prompt).
-     2. **Fast-Forward Accuracy**: `FAST_FORWARD` banners appear **only** on silent in-progress bridges between setup narration and result reveal — never over spoken narration and never over an already-finished result screen.
-     3. **Source-Agnostic & Grounded Accuracy**: Platform-wide capabilities (such as honoring source roles/ACLs across Google Workspace, Microsoft 365, and enterprise connectors) are stated generically across all connected sources rather than narrowly tied to a single vendor's drive.
-   - **If ANY defect is found**: Fix the slides, narration, segment splits, frame `weight`s, or `phase="ff"` frames, re-render (`render(project_id, force=True)`), and re-verify the new QA contact sheets before replying to the user!
-   - **Once verified clean**: Call `record_render_qa(project_id, status="passed", summary=...)`, then share the rendered `.mp4` clickable `file://` link and remind the user they can watch or download it in the **Render** tab of `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`.
+2. Call `check_demo_readiness(project_id)` and resolve all `blockers` AND any missing-highlight, live-entry, multi-frame sync, or fast-forward `warnings`.
+3. Call `render(project_id, resolution="1080p" | "4k", wait=True)` (or `wait=False` + `get_job` for longer videos). Every render automatically runs post-render QA and generates numbered MP4 **QA Contact Sheets** (`qa.contact_sheets`) — including two-point (`mid` + `SETTLED`) tiles for live-entry spans, `HL:` / `NO HIGHLIGHT` badges, and `Verify on screen:` checklists.
+4. **MANDATORY POST-RENDER VISUAL QA GATE (Always runs — NEVER return a video link to the user before passing!)**:
+   - Call `inspect_render_qa(project_id, render_index=0)` (or inspect `result["qa"]` from `render` / `get_job`) and visually read **EVERY PNG in `contact_sheets`** via `read_file`.
+   - Verify across every single span:
+     1. **Visual-to-Narration Content Match**: What the narrator describes in `spoken_during` is 100% visible, unscrolled, legible, and closely matches the actual UI screen/option/output shown on that frame (`Verify on screen:` checklist passes with zero drift).
+     2. **Highlight Accuracy (Both Modes)**: Every narrated live UI option, input field, or output has an accurate, tight `highlight` callout (`highlight_coverage.percent == 100%`, zero `NO HIGHLIGHT` pills, box frames the exact control/output mentioned).
+     3. **Live Data-Entry Clarity (`live_video` mode)**: Interactive typing, option selection, cursor motion, or clip playback is clearly visible and settles cleanly onto the final highlighted state.
+     4. **Fast-Forward & Grounded Accuracy**: `FAST_FORWARD` banners appear **only** on silent in-progress bridges between setup narration and result reveal — never over spoken narration or already-finished result screens — and cross-platform capabilities are stated generically across all connected sources.
+   - **If ANY defect, missing highlight, or content mismatch is found**: Fix the frames, highlight coordinates, `live_entry` overlays, frame `weight`s, or script, re-render (`render(project_id, force=True)`), and visually inspect the new QA contact sheets before replying to the user!
+   - **Once visually verified clean**: Call `record_render_qa(project_id, status="passed", summary=...)`, then share the rendered `.mp4` clickable `file://` link and remind the user they can watch or download it in the **Render** tab of `[Voice Demo Studio](sidecar://custom-voice-demo-lab/studio/)`.
 
 ---
 

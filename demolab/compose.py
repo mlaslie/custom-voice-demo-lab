@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageDraw, ImageFont
 
 from . import subtitles
-from .models import HighlightBox, StepFrame
+from .models import HighlightBox, LiveEntry, StepFrame
 
 W, H = 1920, 1080
 FPS = 30
@@ -79,6 +79,7 @@ class StepSequence:
     narration_clip: tuple[pathlib.Path, float] | None = None
     after_clip: tuple[pathlib.Path, float] | None = None
     title: str = ""
+    web_capture_mode: str = ""
 
 
 @dataclass
@@ -178,10 +179,12 @@ def banner(img: Image.Image, elapsed: float, what: str, speed: float) -> Image.I
     return Image.alpha_composite(im, ov).convert("RGB")
 
 
-def apply_highlight(img: Image.Image, box: HighlightBox) -> Image.Image:
-    """Draw a spotlight callout over a browser screenshot region."""
-    base = img.convert("RGBA")
-    iw, ih = base.size
+def _build_highlight_layers(
+    iw: int,
+    ih: int,
+    box: HighlightBox,
+) -> tuple[Image.Image, Image.Image]:
+    """Pre-render the dim cutout and Google-styled spotlight border + label pill for fast reuse."""
     sc = iw / 1920.0
     s = lambda v: max(1, int(round(v * sc)))
     nx, ny, nw, nh = box.normalized(iw, ih)
@@ -194,7 +197,6 @@ def apply_highlight(img: Image.Image, box: HighlightBox) -> Image.Image:
     dim = Image.new("RGBA", (iw, ih), (16, 24, 40, 82))
     dd = ImageDraw.Draw(dim)
     dd.rounded_rectangle([x0, y0, x1, y1], radius=s(14), fill=(0, 0, 0, 0))
-    comp = Image.alpha_composite(base, dim)
 
     ov = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
     od = ImageDraw.Draw(ov)
@@ -211,7 +213,184 @@ def apply_highlight(img: Image.Image, box: HighlightBox) -> Image.Image:
         od.rounded_rectangle([px, py, px + pw, py + ph], radius=s(21), fill=(26, 115, 232, 245))
         od.text((px + s(16), py + s(8)), label, font=f_lbl, fill=(255, 255, 255, 255))
 
+    return dim, ov
+
+
+def apply_highlight(img: Image.Image, box: HighlightBox) -> Image.Image:
+    """Draw a spotlight callout over a browser screenshot region."""
+    base = img.convert("RGBA")
+    dim, ov = _build_highlight_layers(base.width, base.height, box)
+    comp = Image.alpha_composite(base, dim)
     return Image.alpha_composite(comp, ov).convert("RGB")
+
+
+def _draw_cursor_and_ripple(
+    ov: Image.Image,
+    x: float,
+    y: float,
+    ripple_progress: float = 0.0,
+) -> None:
+    """Draw a crisp vector mouse cursor and optional expanding click ripple onto an RGBA overlay."""
+    iw, _ = ov.size
+    sc = iw / 1920.0
+    s = lambda v: max(1, int(round(v * sc)))
+    d = ImageDraw.Draw(ov)
+
+    if 0.0 < ripple_progress < 1.0:
+        r = s(10 + 38 * ripple_progress)
+        alpha_blue = int(round(220 * (1.0 - ripple_progress)))
+        alpha_gold = int(round(160 * (1.0 - ripple_progress)))
+        d.ellipse([x - r, y - r, x + r, y + r], outline=(26, 115, 232, alpha_blue), width=s(4))
+        r2 = max(1, int(r * 0.62))
+        d.ellipse([x - r2, y - r2, x + r2, y + r2], outline=(251, 188, 4, alpha_gold), width=s(3))
+
+    # Crisp arrow pointer with dark outline & soft shadow
+    pts_rel = [
+        (0, 0), (0, 34), (9, 26), (15, 38), (20, 35), (14, 23), (25, 23),
+    ]
+    shadow = [(x + px * sc + s(2), y + py * sc + s(3)) for px, py in pts_rel]
+    poly = [(x + px * sc, y + py * sc) for px, py in pts_rel]
+    d.polygon(shadow, fill=(15, 23, 42, 115))
+    d.polygon(poly, fill=(255, 255, 255, 255), outline=(15, 23, 42, 255))
+
+
+def render_live_entry_frame(
+    base_highlighted: Image.Image,
+    entry: LiveEntry,
+    highlight: HighlightBox | None,
+    progress: float,
+) -> Image.Image:
+    """Render one animated live data-entry frame (cursor glide, click ripple, progressive typing / selection pill)."""
+    prog = max(0.0, min(1.0, progress))
+    im = base_highlighted.convert("RGBA")
+    iw, ih = im.size
+    sc = iw / 1920.0
+    s = lambda v: max(1, int(round(v * sc)))
+
+    box = entry.target_box or highlight or HighlightBox(x=0.35, y=0.40, w=0.30, h=0.10)
+    nx, ny, nw, nh = box.normalized(iw, ih)
+    x0, y0 = int(nx * iw), int(ny * ih)
+    x1, y1 = int((nx + nw) * iw), int((ny + nh) * ih)
+    cx = x0 + (x1 - x0) * (0.28 if entry.kind == "type" else 0.5)
+    cy = y0 + (y1 - y0) * 0.5
+
+    if entry.cursor_from and len(entry.cursor_from) >= 2:
+        sx = max(0.02, min(0.98, float(entry.cursor_from[0]))) * iw
+        sy = max(0.02, min(0.98, float(entry.cursor_from[1]))) * ih
+    else:
+        sx = max(iw * 0.08, min(iw * 0.92, cx - iw * 0.14 if cx > iw * 0.25 else cx + iw * 0.14))
+        sy = max(ih * 0.10, min(ih * 0.90, cy + ih * 0.16 if cy < ih * 0.78 else cy - ih * 0.16))
+
+    ov = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
+    od = ImageDraw.Draw(ov)
+
+    # 1. Cursor trajectory & click ripple
+    if prog < 0.28:
+        t = prog / 0.28
+        ease = 0.5 - 0.5 * math.cos(math.pi * t)
+        px = sx + (cx - sx) * ease
+        py = sy + (cy - sy) * ease
+        ripple = 0.0
+    elif prog < 0.44:
+        px, py = cx, cy
+        ripple = (prog - 0.28) / 0.16
+    else:
+        # Park cursor slightly off-center so typed/selected UI text stays unobstructed
+        t_park = min(1.0, (prog - 0.44) / 0.18)
+        ease_p = 0.5 - 0.5 * math.cos(math.pi * t_park)
+        park_x = min(iw - s(36), x1 + s(18))
+        park_y = min(ih - s(44), y1 + s(10))
+        px = cx + (park_x - cx) * ease_p
+        py = cy + (park_y - cy) * ease_p
+        ripple = 0.0
+
+    # 2. Live typing or option-selection HUD anchored to the target box
+    if entry.kind == "type" and entry.text.strip() and prog >= 0.34:
+        full_text = entry.text.strip()
+        type_prog = min(1.0, (prog - 0.34) / 0.54)
+        n_chars = max(1, int(round(len(full_text) * type_prog)))
+        shown = full_text[:n_chars]
+        caret_on = type_prog < 1.0 and (int(prog * 18) % 2 == 0)
+        display_str = shown + ("|" if caret_on else "")
+
+        f_tag = _font(FONTS_B, s(18))
+        f_txt = _font(FONTS_R, s(24))
+        tag_str = "LIVE INPUT" if type_prog < 1.0 else "ENTERED"
+        max_bar_w = min(iw - s(48), max(x1 - x0, s(460)))
+        bar_w = min(max_bar_w, max(s(320), int(od.textlength(display_str, font=f_txt)) + s(180)))
+        bar_h = s(56)
+        bx = min(max(s(20), x0), iw - bar_w - s(20))
+        by = min(ih - bar_h - s(16), y1 + s(14)) if (y1 + bar_h + s(24) < ih) else max(s(16), y0 - bar_h - s(14))
+
+        od.rounded_rectangle([bx, by, bx + bar_w, by + bar_h], radius=s(14), fill=(15, 23, 42, 236), outline=(26, 115, 232, 255), width=s(3))
+        tag_w = int(od.textlength(tag_str, font=f_tag)) + s(22)
+        tag_bg = (26, 115, 232, 255) if type_prog < 1.0 else (24, 128, 56, 255)
+        od.rounded_rectangle([bx + s(10), by + s(11), bx + s(10) + tag_w, by + bar_h - s(11)], radius=s(9), fill=tag_bg)
+        od.text((bx + s(21), by + s(16)), tag_str, font=f_tag, fill=(255, 255, 255, 255))
+
+        txt_x = bx + s(22) + tag_w
+        avail_w = bar_w - (txt_x - bx) - s(16)
+        trimmed = display_str
+        while len(trimmed) > 4 and od.textlength(trimmed, font=f_txt) > avail_w:
+            trimmed = "…" + trimmed[2:]
+        od.text((txt_x, by + s(13)), trimmed, font=f_txt, fill=(248, 250, 252, 255))
+
+    elif entry.kind == "select" and (entry.option.strip() or entry.text.strip()) and prog >= 0.34:
+        opt_label = (entry.option or entry.text).strip()
+        sel_done = prog >= 0.62
+        f_tag = _font(FONTS_B, s(18))
+        f_txt = _font(FONTS_B, s(23))
+        tag_str = "SELECTED" if sel_done else "SELECTING"
+        tag_bg = (24, 128, 56, 255) if sel_done else (26, 115, 232, 255)
+        tag_w = int(od.textlength(tag_str, font=f_tag)) + s(22)
+        txt_w = int(od.textlength(opt_label, font=f_txt))
+        bar_w = min(iw - s(48), max(s(260), tag_w + txt_w + s(48)))
+        bar_h = s(52)
+        bx = min(max(s(20), x0), iw - bar_w - s(20))
+        by = min(ih - bar_h - s(16), y1 + s(14)) if (y1 + bar_h + s(24) < ih) else max(s(16), y0 - bar_h - s(14))
+
+        od.rounded_rectangle([bx, by, bx + bar_w, by + bar_h], radius=s(14), fill=(15, 23, 42, 236), outline=(52, 168, 83, 255) if sel_done else (26, 115, 232, 255), width=s(3))
+        od.rounded_rectangle([bx + s(10), by + s(10), bx + s(10) + tag_w, by + bar_h - s(10)], radius=s(9), fill=tag_bg)
+        od.text((bx + s(21), by + s(15)), tag_str, font=f_tag, fill=(255, 255, 255, 255))
+        od.text((bx + s(22) + tag_w, by + s(12)), opt_label, font=f_txt, fill=(255, 255, 255, 255))
+
+    _draw_cursor_and_ripple(ov, px, py, ripple_progress=ripple)
+    return Image.alpha_composite(im, ov).convert("RGB")
+
+
+def _extract_clip_frames(
+    clip_path: pathlib.Path,
+    out_dir: pathlib.Path,
+    width: int,
+    height: int,
+    highlight: HighlightBox | None,
+    fps: int = FF_FPS,
+) -> list[pathlib.Path]:
+    """Extract scaled 16:9 frames from a live `.mp4`/`.webm` clip and composite optional highlight overlay."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    vf = (
+        f"fps={fps},"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0f172a"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(clip_path),
+            "-vf", vf,
+            "-q:v", "3",
+            str(out_dir / "f_%05d.jpg"),
+        ],
+        check=True,
+    )
+    frames = sorted(out_dir.glob("f_*.jpg"))
+    if highlight and frames:
+        dim, ov = _build_highlight_layers(width, height, highlight)
+        for fp in frames:
+            with Image.open(fp) as opened:
+                comp = Image.alpha_composite(opened.convert("RGBA"), dim)
+                Image.alpha_composite(comp, ov).convert("RGB").save(fp, quality=93)
+    return frames
 
 
 def _zoom_crop(img: Image.Image, box: HighlightBox, progress: float, width: int = W, height: int = H) -> Image.Image:
@@ -378,6 +557,7 @@ def compose(
         seg_title: str = "",
         span_phase: str = "action",
         render_ff: bool = False,
+        web_capture_mode: str = "",
     ) -> pathlib.Path | None:
         nonlocal nstep
         if not sfs:
@@ -386,7 +566,10 @@ def compose(
         if prev is not None:
             crossfade(prev, bases[0], lead_xfade)
 
-        inner_xfades = max(0, len(sfs) - 1) * 0.24
+        during_count = sum(1 for sf in sfs if sf.phase == "during")
+        is_live_burst = web_capture_mode == "live_video" and during_count >= 2 and not render_ff
+        xfade_dur = 0.06 if is_live_burst else 0.24
+        inner_xfades = max(0, len(sfs) - 1) * xfade_dur
         usable = max(0.6 * len(sfs), total_dur - inner_xfades)
         weights = [max(0.1, float(sf.weight or 1.0)) for sf in sfs]
         w_sum = sum(weights) or float(len(sfs))
@@ -394,12 +577,16 @@ def compose(
         last_emitted = bases[0]
         for idx, (sf, base_jpg, w_i) in enumerate(zip(sfs, bases, weights)):
             if idx > 0:
-                crossfade(last_emitted, base_jpg, 0.24)
+                crossfade(last_emitted, base_jpg, xfade_dur)
             t0 = T
             if render_ff:
                 dur = ff_out_len(sf.ff_elapsed or 25.0)
             else:
                 dur = usable * (w_i / w_sum)
+
+            clip_file = (sdir / sf.clip) if sf.clip else None
+            used_clip = False
+            used_live_entry = False
 
             if render_ff and (sf.ff_what or sf.phase == "ff"):
                 ff_label = sf.ff_what.strip() or sf.caption.strip() or "Processing request"
@@ -413,6 +600,48 @@ def compose(
                     g = work / f"stepff{nstep:06d}.jpg"
                     im_k = _zoom_crop(src_im, sf.zoom_to, k / max(1, n - 1), width, height) if sf.zoom_to else src_im
                     banner(im_k, (k + 0.5) * step_dt * speed, ff_label, speed).save(g, quality=92)
+                    add(g, step_dt)
+                    last_emitted = g
+            elif clip_file is not None and clip_file.is_file():
+                nstep += 1
+                clip_frames = _extract_clip_frames(
+                    clip_file,
+                    work / f"clip_{nstep:05d}",
+                    width,
+                    height,
+                    sf.highlight,
+                    fps=FF_FPS,
+                )
+                if clip_frames:
+                    used_clip = True
+                    natural_dur = len(clip_frames) / FF_FPS
+                    if natural_dur <= dur:
+                        frame_dt = 1.0 / FF_FPS
+                        for cf in clip_frames[:-1]:
+                            add(cf, frame_dt)
+                        rem = max(frame_dt, dur - frame_dt * (len(clip_frames) - 1))
+                        add(clip_frames[-1], rem)
+                    else:
+                        frame_dt = dur / len(clip_frames)
+                        for cf in clip_frames:
+                            add(cf, frame_dt)
+                    last_emitted = clip_frames[-1]
+                else:
+                    add(base_jpg, dur)
+                    last_emitted = base_jpg
+            elif sf.live_entry is not None:
+                used_live_entry = True
+                n = max(6, min(150, round(dur * FF_FPS)))
+                step_dt = dur / n
+                src_im = Image.open(base_jpg).convert("RGB")
+                for k in range(n):
+                    nstep += 1
+                    g = work / f"steplive{nstep:06d}.jpg"
+                    prog = k / max(1, n - 1)
+                    im_k = render_live_entry_frame(src_im, sf.live_entry, sf.highlight, prog)
+                    if sf.zoom_to:
+                        im_k = _zoom_crop(im_k, sf.zoom_to, min(1.0, prog * 1.2), width, height)
+                    im_k.save(g, quality=93)
                     add(g, step_dt)
                     last_emitted = g
             elif sf.zoom_to:
@@ -429,6 +658,18 @@ def compose(
                 add(base_jpg, dur)
                 last_emitted = base_jpg
 
+            hl_box_dict = None
+            if sf.highlight is not None:
+                nx, ny, nw, nh = sf.highlight.normalized(width, height)
+                hl_box_dict = {"x": round(nx, 3), "y": round(ny, 3), "w": round(nw, 3), "h": round(nh, 3)}
+            has_live_motion = bool(used_clip or used_live_entry or (is_live_burst and sf.phase == "during"))
+            live_kind = (
+                "clip"
+                if used_clip
+                else (sf.live_entry.kind if sf.live_entry else ("burst" if (is_live_burst and sf.phase == "during") else ""))
+            )
+            live_text = (sf.live_entry.text or sf.live_entry.option) if sf.live_entry else ""
+
             visual_spans.append(
                 {
                     "segment_id": seg_id,
@@ -437,8 +678,16 @@ def compose(
                     "phase": "fast_forward" if render_ff else span_phase,
                     "frame_id": sf.id,
                     "source_file": str(sdir / sf.file),
+                    "clip_file": str(clip_file) if used_clip and clip_file else "",
                     "caption": sf.caption,
                     "weight": float(sf.weight or 1.0),
+                    "web_capture_mode": web_capture_mode,
+                    "has_highlight": bool(sf.highlight is not None),
+                    "highlight_label": sf.highlight.label.strip() if sf.highlight else "",
+                    "highlight_box": hl_box_dict,
+                    "has_live_motion": has_live_motion,
+                    "live_entry_kind": live_kind,
+                    "live_entry_text": live_text,
                     "ff_what": (sf.ff_what or sf.caption) if render_ff else "",
                     "ff_elapsed": float(sf.ff_elapsed or 0.0) if render_ff else 0.0,
                     "t_start": round(t0, 3),
@@ -560,6 +809,7 @@ def compose(
                     seg_title=pc.title,
                     span_phase="action",
                     render_ff=False,
+                    web_capture_mode=pc.web_capture_mode,
                 )
 
             # Phase 1.5: silent fast-forward bridge AFTER primary narration completes & BEFORE result reveal
@@ -576,6 +826,7 @@ def compose(
                     seg_title=pc.title,
                     span_phase="fast_forward",
                     render_ff=True,
+                    web_capture_mode=pc.web_capture_mode,
                 )
 
             # Phase 2: result frames (+ after_narration when present)
@@ -609,6 +860,7 @@ def compose(
                     seg_title=pc.title,
                     span_phase="result",
                     render_ff=False,
+                    web_capture_mode=pc.web_capture_mode,
                 )
 
             prev_kind, prev_last = "rec", cur_last

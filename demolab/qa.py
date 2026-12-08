@@ -36,6 +36,21 @@ _BROAD_SOURCE_CUE_RE = re.compile(
 )
 
 
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "into", "your", "our", "are", "was", "were",
+    "have", "has", "had", "not", "but", "you", "can", "will", "all", "one", "two", "now", "here",
+    "then", "just", "next", "lets", "let", "see", "show", "shows", "showing", "click", "select",
+    "open", "opens", "type", "enter", "using", "used", "over", "under", "about", "there", "their",
+    "they", "them", "what", "when", "where", "which", "while", "how", "more", "most", "also", "very",
+    "make", "makes", "take", "gives", "give", "back", "right", "left", "screen", "page", "step",
+}
+
+
+def _content_tokens(text: str) -> set[str]:
+    toks = re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+    return {t for t in toks if t not in _STOPWORDS}
+
+
 def _fmt_ts(sec: float) -> str:
     sec = max(0.0, float(sec))
     m = int(sec // 60)
@@ -62,7 +77,7 @@ def probe_mp4(mp4_path: pathlib.Path) -> dict:
         proc = subprocess.run(
             [
                 "ffprobe", "-v", "error",
-                "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,duration",
+                "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,duration,sample_rate",
                 "-of", "json",
                 str(mp4_path),
             ],
@@ -79,16 +94,22 @@ def probe_mp4(mp4_path: pathlib.Path) -> dict:
     fmt = raw.get("format") or {}
     v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
     a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    sub_stream = next((s for s in streams if s.get("codec_type") == "subtitle"), None)
     dur = float(fmt.get("duration") or (v_stream or {}).get("duration") or 0.0)
     size_bytes = int(fmt.get("size") or mp4_path.stat().st_size)
+    sr_raw = (a_stream or {}).get("sample_rate")
+    audio_sr = int(sr_raw) if sr_raw and str(sr_raw).isdigit() else 0
     return {
         "ok": bool(v_stream and a_stream and dur > 0.5 and size_bytes > 1024),
         "duration": round(dur, 3),
         "size_bytes": size_bytes,
         "has_video": v_stream is not None,
         "has_audio": a_stream is not None,
+        "has_subtitles": sub_stream is not None,
         "video_codec": (v_stream or {}).get("codec_name", ""),
         "audio_codec": (a_stream or {}).get("codec_name", ""),
+        "audio_sample_rate": audio_sr,
+        "subtitle_codec": (sub_stream or {}).get("codec_name", ""),
         "width": int((v_stream or {}).get("width") or 0),
         "height": int((v_stream or {}).get("height") or 0),
     }
@@ -157,27 +178,29 @@ def _build_contact_sheets(
     qa_dir: pathlib.Path,
     prefix: str,
 ) -> list[str]:
-    """Compose 2x3 high-legibility QA contact sheets showing actual MP4 frames + timestamps + spoken words."""
+    """Compose 2x3 high-legibility QA contact sheets showing actual MP4 frames + highlight/live badges + spoken words."""
     if not spans:
         return []
+    # Expand live-motion spans that captured a second settled sample so both the live action and end state are inspected.
+    tiles: list[dict] = []
+    for sp in spans:
+        tiles.append({**sp, "_tile_shot": sp.get("extracted_frame", ""), "_tile_tag": ""})
+        if sp.get("extracted_frame_late"):
+            tiles.append({**sp, "_tile_shot": sp["extracted_frame_late"], "_tile_tag": "SETTLED"})
+
     cols, rows = 2, 3
     per_sheet = cols * rows
-    sheet_w, sheet_h = 1920, 1560
+    sheet_w = 1920
     pad_x, pad_y = 32, 24
     header_h = 68
     cell_w = (sheet_w - pad_x * (cols + 1)) // cols      # 912
-    cell_h = (sheet_h - header_h - pad_y * (rows + 1)) // rows  # 465
-    thumb_w = cell_w - 24                                 # 888
-    thumb_h = int(round(thumb_w * 9 / 16))                # 499 -> clamp to fit cell_h with text
-
-    # Ensure generous room for header bar + 3 lines of spoken text inside each tile
-    thumb_h = min(thumb_h, cell_h - 134)                  # 331 -> 16:9 width 588, or taller sheet!
-    sheet_h = header_h + pad_y * (rows + 1) + rows * (500 + 148)  # 68 + 96 + 1944 = 2108
-    cell_h = 500 + 148
     thumb_w, thumb_h = 888, 500
+    cell_h = thumb_h + 168
+    sheet_h = header_h + pad_y * (rows + 1) + rows * cell_h
 
     f_hdr = _font(FONTS_B, 28)
-    f_badge = _font(FONTS_B, 18)
+    f_badge = _font(FONTS_B, 17)
+    f_pill = _font(FONTS_B, 14)
     f_cap = _font(FONTS_B, 17)
     f_spk = _font(FONTS_R, 16)
 
@@ -188,17 +211,17 @@ def _build_contact_sheets(
         "result": (13, 148, 136),
     }
 
-    total_sheets = int(math.ceil(len(spans) / per_sheet))
+    total_sheets = int(math.ceil(len(tiles) / per_sheet))
     out_paths: list[str] = []
 
     for s_idx in range(total_sheets):
-        chunk = spans[s_idx * per_sheet:(s_idx + 1) * per_sheet]
+        chunk = tiles[s_idx * per_sheet:(s_idx + 1) * per_sheet]
         canvas = Image.new("RGB", (sheet_w, sheet_h), (15, 23, 42))
         d = ImageDraw.Draw(canvas)
         d.text(
             (pad_x, 20),
-            f"Voice Demo Lab Post-Render QA  ·  Sheet {s_idx + 1}/{total_sheets}  "
-            f"(Spans {s_idx * per_sheet + 1}–{s_idx * per_sheet + len(chunk)} of {len(spans)})",
+            f"Voice Demo Lab Post-Render Visual QA  ·  Sheet {s_idx + 1}/{total_sheets}  "
+            f"(Tiles {s_idx * per_sheet + 1}–{s_idx * per_sheet + len(chunk)} of {len(tiles)})",
             font=f_hdr,
             fill=(248, 250, 252),
         )
@@ -211,11 +234,31 @@ def _build_contact_sheets(
 
             phase = sp.get("phase", "still")
             p_col = phase_colors.get(phase, (51, 65, 85))
-            badge_txt = f"#{sp['span_index']:02d}  {sp['time_range']} ({sp['duration']:.1f}s)  ·  {phase.upper()}"
+            tag_suffix = f" · {sp['_tile_tag']}" if sp.get("_tile_tag") else ""
+            badge_txt = f"#{sp['span_index']:02d}  {sp['time_range']} ({sp['duration']:.1f}s)  ·  {phase.upper()}{tag_suffix}"
             d.rounded_rectangle([x0 + 12, y0 + 10, x0 + cell_w - 12, y0 + 40], radius=8, fill=p_col)
-            d.text((x0 + 22, y0 + 14), badge_txt[:82], font=f_badge, fill=(255, 255, 255))
+            d.text((x0 + 22, y0 + 14), badge_txt[:54], font=f_badge, fill=(255, 255, 255))
 
-            shot_file = shots_dir / sp["extracted_frame"]
+            # Right-aligned visual QA status pills (Highlight & Live Motion)
+            px_right = x0 + cell_w - 18
+            if sp.get("segment_type") == "step" and phase in ("action", "result"):
+                has_hl = bool(sp.get("has_highlight"))
+                hl_lbl = (sp.get("highlight_label") or "Box").strip()[:20]
+                hl_txt = f"HL: {hl_lbl}" if has_hl else "NO HIGHLIGHT"
+                hl_bg = (22, 163, 74) if has_hl else (220, 38, 38)
+                pw = int(d.textlength(hl_txt, font=f_pill)) + 16
+                d.rounded_rectangle([px_right - pw, y0 + 14, px_right, y0 + 36], radius=6, fill=hl_bg)
+                d.text((px_right - pw + 8, y0 + 17), hl_txt, font=f_pill, fill=(255, 255, 255))
+                px_right -= pw + 8
+
+            if sp.get("has_live_motion"):
+                lm_kind = str(sp.get("live_entry_kind") or "live").upper()
+                lm_txt = f"LIVE:{lm_kind}"
+                pw = int(d.textlength(lm_txt, font=f_pill)) + 16
+                d.rounded_rectangle([px_right - pw, y0 + 14, px_right, y0 + 36], radius=6, fill=(124, 58, 237))
+                d.text((px_right - pw + 8, y0 + 17), lm_txt, font=f_pill, fill=(255, 255, 255))
+
+            shot_file = shots_dir / sp["_tile_shot"]
             if shot_file.is_file():
                 with Image.open(shot_file) as tim:
                     thumb = tim.convert("RGB").resize((thumb_w, thumb_h), Image.LANCZOS)
@@ -223,12 +266,20 @@ def _build_contact_sheets(
 
             cap_line = f"{sp.get('title') or sp.get('segment_type', '')}: {sp.get('caption') or ''}".strip(": ")
             cap_wrapped = _wrap_lines(d, cap_line, f_cap, thumb_w, 1)[0]
-            d.text((x0 + 12, y0 + 554), cap_wrapped, font=f_cap, fill=(147, 197, 253))
+            d.text((x0 + 12, y0 + 552), cap_wrapped, font=f_cap, fill=(147, 197, 253))
+
+            expected = sp.get("expected_on_screen") or []
+            if expected:
+                exp_line = _wrap_lines(d, "Verify on screen: " + " · ".join(expected), f_pill, thumb_w, 1)[0]
+                d.text((x0 + 12, y0 + 575), exp_line, font=f_pill, fill=(134, 239, 172))
+                spk_y = y0 + 596
+            else:
+                spk_y = y0 + 576
 
             spk = sp.get("spoken_during") or "(silent)"
             spk_lines = _wrap_lines(d, f"Spoken: {spk}", f_spk, thumb_w, 3)
             for li, line in enumerate(spk_lines):
-                d.text((x0 + 12, y0 + 578 + li * 21), line, font=f_spk, fill=(226, 232, 240))
+                d.text((x0 + 12, spk_y + li * 21), line, font=f_spk, fill=(226, 232, 240))
 
         sheet_path = qa_dir / f"{prefix}_sheet_{s_idx + 1:02d}.png"
         canvas.save(sheet_path, format="PNG", optimize=True)
@@ -280,6 +331,10 @@ def inspect_render(
         if probe["width"] != r.width or probe["height"] != r.height:
             errors.append(
                 f"Resolution mismatch: expected {r.width}x{r.height}, got {probe['width']}x{probe['height']}."
+            )
+        if probe.get("audio_sample_rate") and probe["audio_sample_rate"] != 48000:
+            warnings.append(
+                f"Audio sample rate is {probe['audio_sample_rate']} Hz (expected 48000 Hz clean AAC)."
             )
         tl_secs = float(timeline.get("total_seconds") or r.seconds or 0.0)
         if tl_secs > 0 and abs(probe["duration"] - tl_secs) > 1.5:
@@ -351,14 +406,48 @@ def inspect_render(
                 f"Step '{s.title or s.id}' declares `ff=True` in actions, but no fast-forward frame (`ff_what` / `phase='ff'`) was rendered."
             )
 
-    # Enrich visual spans, check FF speech collisions, and extract actual MP4 frames
+    # Enrich visual spans, verify highlights & live-entry coverage, check content alignment, and extract MP4 frames
+    frame_lookup = {
+        (s.id, f.id): f
+        for s in p.segments
+        if s.type == "step"
+        for f in s.frames
+    }
     aligned_spans: list[dict] = []
+    narrated_step_spans = 0
+    highlighted_step_spans = 0
+    checked_match_spans = 0
+    matched_content_spans = 0
+    live_motion_spans = 0
+    step_has_live_motion: dict[str, bool] = {}
+
     for idx, vs in enumerate(visual_spans, start=1):
         v0 = float(vs.get("t_start") or 0.0)
         v1 = float(vs.get("t_end") or 0.0)
         dur = max(0.0, v1 - v0)
         phase = vs.get("phase") or "still"
         sid = vs.get("segment_id") or ""
+        seg = seg_map.get(sid)
+        sf_obj = frame_lookup.get((sid, vs.get("frame_id") or ""))
+
+        has_highlight = bool(vs.get("has_highlight")) if "has_highlight" in vs else bool(sf_obj and sf_obj.highlight)
+        highlight_label = str(vs.get("highlight_label") or (sf_obj.highlight.label if sf_obj and sf_obj.highlight else "")).strip()
+        highlight_box = vs.get("highlight_box")
+        if highlight_box is None and sf_obj and sf_obj.highlight is not None:
+            nx, ny, nw, nh = sf_obj.highlight.normalized(r.width, r.height)
+            highlight_box = {"x": round(nx, 3), "y": round(ny, 3), "w": round(nw, 3), "h": round(nh, 3)}
+        has_live_motion = bool(vs.get("has_live_motion")) if "has_live_motion" in vs else bool(
+            sf_obj and (sf_obj.clip or sf_obj.live_entry is not None)
+        )
+        live_entry_kind = str(vs.get("live_entry_kind") or (sf_obj.live_entry.kind if sf_obj and sf_obj.live_entry else "")).strip()
+        live_entry_text = str(
+            vs.get("live_entry_text")
+            or ((sf_obj.live_entry.text or sf_obj.live_entry.option) if sf_obj and sf_obj.live_entry else "")
+        ).strip()
+        if has_live_motion:
+            live_motion_spans += 1
+            if sid:
+                step_has_live_motion[sid] = True
 
         spoken_parts: list[str] = []
         speech_overlap_sec = 0.0
@@ -373,6 +462,20 @@ def inspect_render(
 
         spoken_text = " ".join(spoken_parts).strip()
 
+        # Build explicit on-screen expectations checklist for visual QA review
+        expected_on_screen: list[str] = []
+        if highlight_label:
+            expected_on_screen.append(f"Highlight '{highlight_label}'")
+        elif has_highlight:
+            expected_on_screen.append("Highlighted UI region")
+        if live_entry_text:
+            expected_on_screen.append(f"Live {live_entry_kind or 'entry'}: '{live_entry_text[:48]}'")
+        if seg is not None and seg.type == "step" and phase == "action":
+            for act in seg.actions[:2]:
+                act_desc = (act.label or act.target or act.value or "").strip()
+                if act_desc and act.op in ("click", "fill", "highlight", "verify"):
+                    expected_on_screen.append(f"{act.op}: {act_desc[:40]}")
+
         if phase == "fast_forward" and speech_overlap_sec > 0.20:
             errors.append(
                 f"Fast-forward overlap error at {_fmt_ts(v0)}–{_fmt_ts(v1)} ('{vs.get('title')}'): "
@@ -385,16 +488,67 @@ def inspect_render(
                     f"Fast-forward frame at {_fmt_ts(v0)}–{_fmt_ts(v1)} ('{vs.get('title')}') uses the identical "
                     "screenshot as the completed `result` frame — use an in-progress/loading frame instead."
                 )
-        if dur < 1.8 and phase != "fast_forward":
+        is_rapid_burst = live_entry_kind == "burst" and dur >= 0.35
+        if dur < 1.8 and phase != "fast_forward" and not is_rapid_burst:
             warnings.append(
                 f"Flash frame warning at {_fmt_ts(v0)}–{_fmt_ts(v1)} ('{vs.get('title')}' · {phase}): "
                 f"on screen for only {dur:.2f}s."
             )
 
+        # Mandatory highlight & spoken-to-visual match audit on narrated live step spans
+        content_match_ok: bool | None = None
+        if vs.get("segment_type") == "step" and phase in ("action", "result") and speech_overlap_sec >= 1.5:
+            narrated_step_spans += 1
+            if has_highlight:
+                highlighted_step_spans += 1
+                if highlight_box and (float(highlight_box.get("w", 0)) * float(highlight_box.get("h", 0)) > 0.88):
+                    warnings.append(
+                        f"Oversized highlight at {_fmt_ts(v0)}–{_fmt_ts(v1)} ('{vs.get('title')}' · {phase}): "
+                        "highlight box covers >88% of the screen — tighten it around the specific option or output."
+                    )
+            else:
+                warnings.append(
+                    f"Missing highlight at {_fmt_ts(v0)}–{_fmt_ts(v1)} ('{vs.get('title')}' · {phase}): "
+                    "narrated live website step has no `highlight` box — highlight the specific option, input, or output the narrator describes."
+                )
+
+            # Check keyword overlap between spoken narration and on-screen visual labels/actions
+            visual_meta_text = " ".join(
+                filter(
+                    None,
+                    [
+                        highlight_label,
+                        vs.get("caption", ""),
+                        vs.get("title", ""),
+                        live_entry_text,
+                        " ".join(f"{a.target} {a.value} {a.label}" for a in (seg.actions if seg else [])),
+                    ],
+                )
+            )
+            spk_tokens = _content_tokens(spoken_text)
+            vis_tokens = _content_tokens(visual_meta_text)
+            if len(spk_tokens) >= 4 and len(vis_tokens) >= 1:
+                checked_match_spans += 1
+                overlap = spk_tokens & vis_tokens
+                content_match_ok = len(overlap) > 0
+                if content_match_ok:
+                    matched_content_spans += 1
+                else:
+                    warnings.append(
+                        f"Possible visual-narration mismatch at {_fmt_ts(v0)}–{_fmt_ts(v1)} ('{vs.get('title')}' · {phase}): "
+                        f"visual labels ({highlight_label or vs.get('caption') or 'none'}) share no key terms with spoken narration — "
+                        "verify on the QA contact sheet that what is spoken matches the highlighted element on screen."
+                    )
+
         shot_name = f"span_{idx:03d}_{phase}.png"
-        t_mid = v0 + dur * 0.5
+        late_shot_name = ""
+        t_mid = v0 + dur * (0.48 if has_live_motion else 0.5)
         if extract_frames and probe.get("ok"):
             _extract_frame(mp4_path, t_mid, shots_dir / shot_name)
+            if has_live_motion and dur >= 2.5:
+                late_shot_name = f"span_{idx:03d}_{phase}_settled.png"
+                if not _extract_frame(mp4_path, v0 + dur * 0.86, shots_dir / late_shot_name):
+                    late_shot_name = ""
 
         aligned_spans.append(
             {
@@ -405,6 +559,14 @@ def inspect_render(
                 "phase": phase,
                 "caption": vs.get("caption", ""),
                 "weight": vs.get("weight", 1.0),
+                "has_highlight": has_highlight,
+                "highlight_label": highlight_label,
+                "highlight_box": highlight_box,
+                "has_live_motion": has_live_motion,
+                "live_entry_kind": live_entry_kind,
+                "live_entry_text": live_entry_text,
+                "expected_on_screen": expected_on_screen,
+                "content_match_ok": content_match_ok,
                 "ff_what": vs.get("ff_what", ""),
                 "t_start": v0,
                 "t_end": v1,
@@ -414,8 +576,33 @@ def inspect_render(
                 "spoken_during": spoken_text,
                 "extracted_frame": shot_name,
                 "extracted_frame_path": str(shots_dir / shot_name),
+                **({"extracted_frame_late": late_shot_name, "extracted_frame_late_path": str(shots_dir / late_shot_name)} if late_shot_name else {}),
             }
         )
+
+    # Verify live data-entry coverage when web_capture_mode == "live_video"
+    if p.web_capture_mode == "live_video":
+        for s in p.segments:
+            if s.type != "step":
+                continue
+            has_interactive_action = any(a.op in ("fill", "click", "press", "hover", "scroll") for a in s.actions)
+            if has_interactive_action and not step_has_live_motion.get(s.id, False):
+                warnings.append(
+                    f"Live Data Entry mode (`live_video`) is selected, but step '{s.title or s.id}' rendered without "
+                    "live data-entry motion (`live_entry`, `clip_path`, or multi-frame `during` burst)."
+                )
+
+    highlight_coverage = {
+        "highlighted": highlighted_step_spans,
+        "total": narrated_step_spans,
+        "percent": round(100.0 * highlighted_step_spans / narrated_step_spans, 1) if narrated_step_spans else 100.0,
+    }
+    visual_match_summary = {
+        "checked_step_spans": checked_match_spans,
+        "matched_spans": matched_content_spans,
+        "unmatched_spans": max(0, checked_match_spans - matched_content_spans),
+        "live_motion_spans": live_motion_spans,
+    }
 
     contact_sheets = (
         _build_contact_sheets(aligned_spans, shots_dir, qa_dir, prefix)
@@ -441,23 +628,32 @@ def inspect_render(
         "project_id": pid,
         "render_index": render_index,
         "mp4_file": str(mp4_path),
+        "web_capture_mode": p.web_capture_mode,
         "probe": probe,
         "qa_status": auto_status,
+        "qa_gate_required": True,
         "automated_checks_clean": len(errors) == 0 and len(warnings) == 0,
         "errors": errors,
         "warnings": warnings,
+        "highlight_coverage": highlight_coverage,
+        "visual_match_summary": visual_match_summary,
         "span_count": len(aligned_spans),
         "contact_sheets": contact_sheets,
         "spans": aligned_spans,
         "next": (
-            "MANDATORY VISUAL-AUDIO QA REVIEW: Read each PNG in `contact_sheets` (`read_file`) and verify that: "
-            "(1) every UI element, field, or slide point mentioned in `spoken_during` is clearly visible and "
-            "unscrolled on that exact frame, (2) fast-forward banners (`FAST_FORWARD`) appear ONLY on silent "
-            "in-progress bridges between setup narration and result reveal, and (3) cross-platform capabilities "
-            "(such as enterprise source permission enforcement across Google Workspace, Microsoft 365, and "
-            "connectors) are stated accurately without narrow single-vendor phrasing. If ANY issue is found, "
-            "fix the script/frames/slides and re-render before presenting the video to the user; once verified "
-            "clean, call `record_render_qa(project_id=..., status='passed', summary=...)`."
+            "MANDATORY POST-RENDER VISUAL QA GATE (DO NOT RETURN VIDEO TO USER UNTIL PASSED): "
+            "Read EVERY PNG in `contact_sheets` (`read_file`) and verify: "
+            "(1) every specific UI option, input field, or output mentioned in `spoken_during` is clearly visible, "
+            "unscrolled, and accurately HIGHLIGHTED on screen (no `NO HIGHLIGHT` badges on narrated live steps, and "
+            "every highlight box frames the exact control/output described), "
+            "(2) in `live_video` mode, live data entry (typing/option selection/cursor motion or clip) is clearly "
+            "visible and settles cleanly onto the final state, "
+            "(3) fast-forward banners (`FAST_FORWARD`) appear ONLY on silent in-progress bridges between setup "
+            "narration and result reveal, and "
+            "(4) cross-platform capabilities are stated accurately without narrow single-vendor phrasing. "
+            "If ANY mismatch or missing highlight is found, fix the frames/highlights/script and re-render "
+            "(`render(..., force=True)`), then re-inspect; once verified clean, call "
+            "`record_render_qa(project_id=..., status='passed', summary=...)` BEFORE presenting the video to the user."
         ),
     }
     (qa_dir / f"{prefix}_qa.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

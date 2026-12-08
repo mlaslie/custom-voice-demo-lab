@@ -89,6 +89,7 @@ def test_end_to_end_research_agy_browser_onboarding_and_hybrid_mp4_render(tmp_pa
         "/api/projects",
         json={
             "name": "Healthcare Cloud Demo",
+            "web_capture_mode": "screenshots",
             "base_url": "https://console.cloud.google.com/healthcare",
             "goal": "Show Gemini for Healthcare architecture and live FHIR dataset setup.",
             "brief": "Built deck in AGY and verified Cloud Healthcare API setup.",
@@ -197,7 +198,12 @@ def test_end_to_end_research_agy_browser_onboarding_and_hybrid_mp4_render(tmp_pa
         f"/api/projects/{pid}/segments/{step_id}/frames",
         json={
             "frames": [
-                {"path": str(shot_before), "phase": "before", "caption": "Healthcare datasets view"},
+                {
+                    "path": str(shot_before),
+                    "phase": "before",
+                    "caption": "Healthcare datasets view",
+                    "highlight": {"x": 0.14, "y": 0.22, "w": 0.45, "h": 0.20, "label": "Create dataset"},
+                },
                 {
                     "path": str(shot_during),
                     "phase": "during",

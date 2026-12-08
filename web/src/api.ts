@@ -1,6 +1,8 @@
 import { App as McpExtApp, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 
 export type Scenario = "slides" | "website" | "hybrid";
+export type WebCaptureMode = "" | "live_video" | "screenshots";
+export type LiveEntryKind = "type" | "select" | "click" | "hover" | "scroll";
 export type Resolution = "1080p" | "4k";
 export type SegType = "card" | "slide" | "step";
 export type ActionOp =
@@ -91,7 +93,7 @@ let mcpReadyPromise: Promise<void> | null = null;
 
 if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
   try {
-    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.10.1" }, {}, { autoResize: true });
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.11.0" }, {}, { autoResize: true });
     app.ontoolinput = (params) => {
       const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
       if (r) routeListeners.forEach((fn) => fn(r));
@@ -194,14 +196,24 @@ export interface HighlightBox {
   label: string;
 }
 
+export interface LiveEntry {
+  kind: LiveEntryKind;
+  text: string;
+  option: string;
+  target_box?: HighlightBox | null;
+  cursor_from?: number[] | null;
+}
+
 export interface StepFrame {
   id: string;
   file: string;
+  clip?: string;
   phase: "before" | "during" | "ff" | "result";
   caption: string;
   weight?: number;
   highlight: HighlightBox | null;
   zoom_to: HighlightBox | null;
+  live_entry?: LiveEntry | null;
   ff_what: string;
   ff_elapsed: number;
 }
@@ -322,7 +334,10 @@ export interface Readiness {
   research_count: number;
   step_count: number;
   web_auth_status: WebAuth["status"];
+  web_capture_mode?: WebCaptureMode;
+  web_capture_mode_required?: boolean;
   missing_step_frames: { segment_id: string; title: string }[];
+  missing_highlights?: { segment_id: string; title: string; phase: string }[];
 }
 
 export interface Check { segment_id: string; index: number; ok: boolean; error: string; shot: string }
@@ -351,10 +366,19 @@ export interface RenderQaReport {
   project_id: string;
   render_index: number;
   mp4_file: string;
+  web_capture_mode?: WebCaptureMode;
   qa_status: "pending" | "passed" | "failed";
+  qa_gate_required?: boolean;
   automated_checks_clean: boolean;
   errors: string[];
   warnings: string[];
+  highlight_coverage?: { highlighted: number; total: number; percent: number };
+  visual_match_summary?: {
+    checked_step_spans: number;
+    matched_spans: number;
+    unmatched_spans: number;
+    live_motion_spans: number;
+  };
   span_count: number;
   contact_sheets: string[];
 }
@@ -383,6 +407,7 @@ export interface Project {
   id: string;
   name: string;
   scenario: Scenario;
+  web_capture_mode?: WebCaptureMode;
   base_url: string;
   goal: string;
   brief: string;
@@ -417,6 +442,7 @@ export interface ProjectSummary {
   id: string;
   name: string;
   scenario: Scenario;
+  web_capture_mode?: WebCaptureMode;
   base_url: string;
   goal: string;
   resolution?: "" | Resolution;
@@ -707,6 +733,7 @@ export const api = {
   createProject: (b: {
     name: string;
     scenario?: Scenario;
+    web_capture_mode?: WebCaptureMode;
     base_url?: string;
     goal?: string;
     brief?: string;

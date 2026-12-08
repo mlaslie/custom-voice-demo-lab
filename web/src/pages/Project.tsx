@@ -1,7 +1,7 @@
 import { Archive, ArchiveRestore, ArrowLeft, BookOpenCheck, Check, ChevronDown, ExternalLink, Film, Globe, MessagesSquare, MousePointerClick, PenLine, RefreshCw, ShieldAlert, ShieldCheck, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { api, effectiveWebAuthStatus, isWebAuthReady, type Project, type Scenario, type Settings, type WebAuthStatus } from "../api";
+import { api, effectiveWebAuthStatus, isWebAuthReady, type Project, type Scenario, type Settings, type WebAuthStatus, type WebCaptureMode } from "../api";
 import { Alert, Badge, Field } from "../components/ui";
 import { PacingControl } from "../components/PacingControl";
 import RehearseTab from "./project/RehearseTab";
@@ -127,6 +127,18 @@ export default function ProjectPage() {
           />
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
             <Badge tone={scen.tone}>{scen.label}</Badge>
+            {needsWeb && (
+              <select
+                aria-label="Live website demo capture mode"
+                value={p.web_capture_mode || ""}
+                onChange={(e) => void saveBrief({ web_capture_mode: e.target.value as WebCaptureMode })}
+                className="rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-xs font-medium text-zinc-700 hover:border-brand-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              >
+                <option value="">Choose live mode…</option>
+                <option value="live_video">Live Data Entry</option>
+                <option value="screenshots">Annotated Screenshots</option>
+              </select>
+            )}
             {p.archived && (
               <Badge tone="zinc">
                 <Archive className="size-3 shrink-0" aria-hidden="true" /> Archived

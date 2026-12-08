@@ -348,6 +348,7 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
                     narration_clip=audio.get(s.id),
                     after_clip=audio.get(f"{s.id}:after"),
                     title=s.title,
+                    web_capture_mode=p.web_capture_mode,
                 )
             )
     if auto_thank_you is not None:
@@ -394,11 +395,15 @@ def render(job, pid: str, force: bool = False, keep_build: bool = False, resolut
         "resolution": res,
         "width": w,
         "height": h,
+        "web_capture_mode": p.web_capture_mode,
+        "qa_gate_required": True,
         "qa": {
             "qa_status": qa_report["qa_status"],
             "automated_checks_clean": qa_report["automated_checks_clean"],
             "errors": qa_report["errors"],
             "warnings": qa_report["warnings"],
+            "highlight_coverage": qa_report.get("highlight_coverage", {}),
+            "visual_match_summary": qa_report.get("visual_match_summary", {}),
             "span_count": qa_report["span_count"],
             "contact_sheets": qa_report["contact_sheets"],
             "next": qa_report["next"],

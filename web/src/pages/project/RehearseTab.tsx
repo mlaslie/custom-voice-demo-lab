@@ -979,6 +979,14 @@ function StepActions({
                   <div className="flex items-center justify-between gap-1 bg-zinc-50 px-2.5 py-1 text-xs dark:bg-zinc-900">
                     <div className="flex min-w-0 items-center gap-1">
                       <Badge tone={tone}>{f.phase}</Badge>
+                      {f.highlight ? (
+                        <Badge tone="green">HL</Badge>
+                      ) : f.phase !== "ff" ? (
+                        <Badge tone="amber" title="Add a highlight box around the narrated option or output">No HL</Badge>
+                      ) : null}
+                      {(f.live_entry || f.clip) && (
+                        <Badge tone="violet">{f.clip ? "Clip" : f.live_entry?.kind || "Live"}</Badge>
+                      )}
                       {Math.abs(weightVal - 1.0) >= 0.05 && (
                         <span className="rounded bg-zinc-200 px-1 py-0.2 text-[10px] font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
                           {weightVal.toFixed(1)}×
