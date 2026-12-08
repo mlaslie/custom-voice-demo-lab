@@ -134,14 +134,34 @@ def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font, max_w: int, max_line
     if not words:
         return ["(silent)"]
     lines: list[str] = []
-    cur = words[0]
-    for w in words[1:]:
-        cand = f"{cur} {w}"
+    cur = ""
+    for w in words:
+        cand = f"{cur} {w}".strip() if cur else w
         if draw.textlength(cand, font=font) <= max_w:
             cur = cand
-        else:
-            lines.append(cur)
+        elif draw.textlength(w, font=font) <= max_w:
+            if cur:
+                lines.append(cur)
+                if len(lines) >= max_lines:
+                    cur = w
+                    break
             cur = w
+        else:
+            if cur:
+                lines.append(cur)
+                cur = ""
+                if len(lines) >= max_lines:
+                    break
+            piece = ""
+            for ch in w:
+                if piece and draw.textlength(piece + ch, font=font) > max_w:
+                    lines.append(piece)
+                    piece = ch
+                    if len(lines) >= max_lines:
+                        break
+                else:
+                    piece += ch
+            cur = piece
             if len(lines) >= max_lines:
                 break
     if len(lines) < max_lines and cur:
@@ -150,7 +170,7 @@ def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font, max_w: int, max_line
         while lines[-1] and draw.textlength(lines[-1] + "…", font=font) > max_w:
             lines[-1] = lines[-1][:-1].rstrip()
         lines[-1] = lines[-1] + "…"
-    return lines
+    return lines or ["(silent)"]
 
 
 def _extract_frame(mp4_path: pathlib.Path, timestamp: float, out_png: pathlib.Path) -> bool:
@@ -265,21 +285,25 @@ def _build_contact_sheets(
                 canvas.paste(thumb, (x0 + 12, y0 + 46))
 
             cap_line = f"{sp.get('title') or sp.get('segment_type', '')}: {sp.get('caption') or ''}".strip(": ")
-            cap_wrapped = _wrap_lines(d, cap_line, f_cap, thumb_w, 1)[0]
-            d.text((x0 + 12, y0 + 552), cap_wrapped, font=f_cap, fill=(147, 197, 253))
+            f_cap_eff = _font(FONTS_B, 17, text=cap_line)
+            cap_wrapped = _wrap_lines(d, cap_line, f_cap_eff, thumb_w, 1)[0]
+            d.text((x0 + 12, y0 + 552), cap_wrapped, font=f_cap_eff, fill=(147, 197, 253))
 
             expected = sp.get("expected_on_screen") or []
             if expected:
-                exp_line = _wrap_lines(d, "Verify on screen: " + " · ".join(expected), f_pill, thumb_w, 1)[0]
-                d.text((x0 + 12, y0 + 575), exp_line, font=f_pill, fill=(134, 239, 172))
+                exp_txt = "Verify on screen: " + " · ".join(expected)
+                f_exp_eff = _font(FONTS_B, 14, text=exp_txt)
+                exp_line = _wrap_lines(d, exp_txt, f_exp_eff, thumb_w, 1)[0]
+                d.text((x0 + 12, y0 + 575), exp_line, font=f_exp_eff, fill=(134, 239, 172))
                 spk_y = y0 + 596
             else:
                 spk_y = y0 + 576
 
             spk = sp.get("spoken_during") or "(silent)"
-            spk_lines = _wrap_lines(d, f"Spoken: {spk}", f_spk, thumb_w, 3)
+            f_spk_eff = _font(FONTS_R, 16, text=spk)
+            spk_lines = _wrap_lines(d, f"Spoken: {spk}", f_spk_eff, thumb_w, 3)
             for li, line in enumerate(spk_lines):
-                d.text((x0 + 12, spk_y + li * 21), line, font=f_spk, fill=(226, 232, 240))
+                d.text((x0 + 12, spk_y + li * 21), line, font=f_spk_eff, fill=(226, 232, 240))
 
         sheet_path = qa_dir / f"{prefix}_sheet_{s_idx + 1:02d}.png"
         canvas.save(sheet_path, format="PNG", optimize=True)

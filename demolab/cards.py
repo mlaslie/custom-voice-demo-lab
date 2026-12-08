@@ -39,10 +39,26 @@ REG_FONTS = [
     "/Library/Fonts/Arial.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
+CJK_BOLD_FONTS = [
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+]
+CJK_REG_FONTS = [
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+]
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 
 
-def _font(paths: list[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in paths:
+def _font(paths: list[str], size: int, text: str = "") -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    cand_paths = paths
+    if text and _CJK_RE.search(text):
+        cand_paths = (CJK_BOLD_FONTS if paths is BOLD_FONTS else CJK_REG_FONTS) + paths
+    for p in cand_paths:
         if pathlib.Path(p).exists():
             try:
                 return ImageFont.truetype(p, size)
@@ -58,15 +74,30 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> list[st
         if not words:
             lines.append("")
             continue
-        cur = words[0]
-        for w in words[1:]:
-            trial = f"{cur} {w}"
+        cur = ""
+        for w in words:
+            trial = f"{cur} {w}".strip() if cur else w
             if draw.textlength(trial, font=font) <= max_width:
                 cur = trial
-            else:
-                lines.append(cur)
+            elif draw.textlength(w, font=font) <= max_width:
+                if cur:
+                    lines.append(cur)
                 cur = w
-        lines.append(cur)
+            else:
+                # Character-wrap long CJK or unspaced tokens cleanly
+                if cur:
+                    lines.append(cur)
+                    cur = ""
+                piece = ""
+                for ch in w:
+                    if piece and draw.textlength(piece + ch, font=font) > max_width:
+                        lines.append(piece)
+                        piece = ch
+                    else:
+                        piece += ch
+                cur = piece
+        if cur:
+            lines.append(cur)
     return lines
 
 
@@ -94,16 +125,20 @@ def render_card_image(c: dict, width: int = W, height: int = H) -> Image.Image:
     margin_x = sc(160)
     max_w = sw - 2 * margin_x
 
-    f_kicker = _font(BOLD_FONTS, sc(26))
-    bullets = [b.strip() for b in (c.get("bullets") or []) if str(b).strip()]
-    title_pt = sc(64 if bullets else 74)
-    f_title = _font(BOLD_FONTS, title_pt)
-    f_sub = _font(REG_FONTS, sc(34))
-    f_bullet = _font(REG_FONTS, sc(33))
-
     kicker = (c.get("kicker") or "").strip().upper()
-    title_lines = _wrap(d, (c.get("title") or "").strip(), f_title, max_w)
-    sub_lines = _wrap(d, (c.get("sub") or "").strip(), f_sub, max_w) if c.get("sub") else []
+    title_txt = (c.get("title") or "").strip()
+    sub_txt = (c.get("sub") or "").strip()
+    bullets = [b.strip() for b in (c.get("bullets") or []) if str(b).strip()]
+    all_txt = " ".join([kicker, title_txt, sub_txt, *bullets])
+
+    f_kicker = _font(BOLD_FONTS, sc(26), kicker)
+    title_pt = sc(64 if bullets else 74)
+    f_title = _font(BOLD_FONTS, title_pt, title_txt or all_txt)
+    f_sub = _font(REG_FONTS, sc(34), sub_txt or all_txt)
+    f_bullet = _font(REG_FONTS, sc(33), " ".join(bullets) or all_txt)
+
+    title_lines = _wrap(d, title_txt, f_title, max_w)
+    sub_lines = _wrap(d, sub_txt, f_sub, max_w) if sub_txt else []
     bullet_blocks = [_wrap(d, b, f_bullet, max_w - sc(42)) for b in bullets]
 
     # Measure total vertical height to center cleanly

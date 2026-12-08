@@ -50,10 +50,17 @@ FONTS_R = [
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
+FONTS_CJK = [
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+]
+_CJK_FONT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 
 
-def _font(paths: list[str], size: int):
-    for f in paths:
+def _font(paths: list[str], size: int, text: str = ""):
+    cand = (FONTS_CJK + paths) if (text and _CJK_FONT_RE.search(text)) else paths
+    for f in cand:
         if pathlib.Path(f).exists():
             try:
                 return ImageFont.truetype(f, size)
@@ -213,8 +220,8 @@ def _build_highlight_layers(
     od.rounded_rectangle([x0, y0, x1, y1], radius=s(14), outline=(26, 115, 232, 255), width=s(4))
 
     if box.label.strip():
-        f_lbl = _font(FONTS_B, s(24))
         label = box.label.strip()
+        f_lbl = _font(FONTS_B, s(24), text=label)
         tw = int(od.textlength(label, font=f_lbl))
         pw, ph = tw + s(32), s(42)
         px = min(max(s(12), x0), iw - pw - s(12))

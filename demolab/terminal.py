@@ -35,6 +35,12 @@ UI_FONTS_B = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 ]
+UI_CJK_FONTS = [
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+]
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _URL_RE = re.compile(r"(https?://[^\s'\",)>]+)")
@@ -66,8 +72,9 @@ C_KEY = (125, 211, 252)
 C_COMMENT = (100, 116, 139)
 
 
-def _load_font(paths: list[str], size: int, index: int = 0):
-    for f in paths:
+def _load_font(paths: list[str], size: int, index: int = 0, text: str = ""):
+    cand = (UI_CJK_FONTS + paths) if (text and _CJK_RE.search(text)) else paths
+    for f in cand:
         if pathlib.Path(f).exists():
             try:
                 return ImageFont.truetype(f, size, index=index)
@@ -326,12 +333,12 @@ def render_terminal_frame(
         dot_x = wx0 + s(32) + k * s(28)
         d.ellipse([dot_x - dot_r, dot_y - dot_r, dot_x + dot_r, dot_y + dot_r], fill=(*col, 255))
 
-    f_title = _load_font(UI_FONTS_B, s(22))
+    win_title = (tb.window_title or tb.cwd or title or "Terminal").strip()
+    f_title = _load_font(UI_FONTS_B, s(22), text=win_title)
     f_pill = _load_font(UI_FONTS_B, s(17))
     f_mono = _load_font(MONO_FONTS_R, s(26))
     f_mono_b = _load_font(MONO_FONTS_B, s(26))
 
-    win_title = (tb.window_title or tb.cwd or title or "Terminal").strip()
     tw = int(d.textlength(win_title, font=f_title))
     d.text((wx0 + (wx1 - wx0 - tw) // 2, wy0 + (chrome_h - s(26)) // 2), win_title, font=f_title, fill=(*C_TEXT, 255))
 
@@ -447,11 +454,11 @@ def render_terminal_frame(
 
             ov = Image.new("RGBA", (width, height), (0, 0, 0, 0))
             od = ImageDraw.Draw(ov)
-            f_lbl = _load_font(UI_FONTS_B, s(21))
             for bx0, by0, bx1, by1, g_label in group_boxes:
                 od.rounded_rectangle([bx0 - s(3), by0 - s(3), bx1 + s(3), by1 + s(3)], radius=s(14), outline=(251, 188, 4, 155), width=s(5))
                 od.rounded_rectangle([bx0, by0, bx1, by1], radius=s(12), outline=(26, 115, 232, 255), width=s(4))
                 if g_label:
+                    f_lbl = _load_font(UI_FONTS_B, s(21), text=g_label)
                     lw = int(od.textlength(g_label, font=f_lbl))
                     pw, ph = lw + s(28), s(38)
                     px = bx1 - pw - s(10)
