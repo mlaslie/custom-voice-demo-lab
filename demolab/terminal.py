@@ -9,6 +9,7 @@ Supports both standalone developer CLI demos (`scenario="terminal"`) and `termin
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import subprocess
@@ -111,10 +112,16 @@ def run_terminal_command(
     if work_dir is not None and not work_dir.is_dir():
         raise ValueError(f"Working directory does not exist: {work_dir}")
 
+    child_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("DEMOLAB_IPC_TOKEN", "DEMOLAB_SIDECAR_TOKEN", "DEMOLAB_API_BASE")
+    }
     proc = subprocess.run(
         eff_cmd,
         shell=True,
         cwd=str(work_dir) if work_dir else None,
+        env=child_env,
         capture_output=True,
         text=True,
         timeout=max(1.0, min(120.0, float(timeout))),
