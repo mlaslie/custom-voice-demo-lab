@@ -91,7 +91,7 @@ let mcpReadyPromise: Promise<void> | null = null;
 
 if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
   try {
-    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.10.0" }, {}, { autoResize: true });
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.10.1" }, {}, { autoResize: true });
     app.ontoolinput = (params) => {
       const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
       if (r) routeListeners.forEach((fn) => fn(r));

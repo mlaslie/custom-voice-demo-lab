@@ -371,3 +371,92 @@ def test_enh01_enh02_enh03_enh05_end_to_end(api_client, tmp_path, monkeypatch):
     listed = api_client.get("/api/projects").json()[0]
     assert listed["renders_detail"][0]["subtitles_vtt"].endswith(".vtt")
     assert len(listed["renders_detail"][0]["qa_contact_sheets"]) >= 1
+
+
+def test_audio_declick_pause_detick_constant_gain_and_48khz_aac(tmp_path):
+    """Verify vocoder de-clicking, dead-pause de-ticking, edge taper, constant gain, and 48kHz AAC output."""
+    import array
+    import math
+
+    sr = 24000
+    n = int(sr * 2.2)
+    samples = array.array("h", [0] * n)
+    # Voiced 180 Hz vowel from 0.1s..1.4s (scaled ~8000)
+    for i in range(int(sr * 0.1), int(sr * 1.4)):
+        t = i / sr
+        samples[i] = int(8000 * math.sin(2.0 * math.pi * 180.0 * t))
+    # Ensure non-zero start & end endpoints
+    for i in range(0, 60):
+        samples[i] = 1500
+        samples[-1 - i] = 1500
+    # Inject a 1-sample vocoder drop at peak crest inside the vowel (~0.5014s -> peak near +8000)
+    crest_idx = max(range(int(sr * 0.49), int(sr * 0.51)), key=lambda idx: samples[idx])
+    samples[crest_idx] = 400
+    # Inject an isolated 6-sample pop inside the quiet pause (1.75s)
+    for k, val in enumerate([650, -580, 520, -410, 300, -180]):
+        samples[int(sr * 1.75) + k] = val
+
+    raw_wav = tmp_path / "raw_clip.wav"
+    with wave.open(str(raw_wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(samples.tobytes())
+
+    def max_d3(arr, i0, i1):
+        return max(abs(arr[i] - 3 * arr[i - 1] + 3 * arr[i - 2] - arr[i - 3]) for i in range(max(3, i0), min(len(arr), i1)))
+
+    orig_d3 = max_d3(samples, crest_idx - 20, crest_idx + 20)
+    cleaned = pipeline._tempo(raw_wav, 1.05, clean=True)
+    assert cleaned.name.endswith("@c1-1.05.wav")
+
+    with wave.open(str(cleaned), "rb") as w:
+        assert w.getframerate() == sr
+        cl = array.array("h")
+        cl.frombytes(w.readframes(w.getnframes()))
+
+    assert cl[0] == 0 and cl[-1] == 0
+    # Isolated pause pop around 1.75s / 1.05 (~1.67s) was silenced
+    pause_peak = max(abs(cl[i]) for i in range(int(sr * 1.55), int(sr * 1.85)))
+    assert pause_peak < 50
+    # De-clicked vowel discontinuity dropped by >75%
+    scaled_crest = int(crest_idx / 1.05)
+    fixed_d3 = max_d3(cl, scaled_crest - 80, scaled_crest + 80)
+    assert fixed_d3 < orig_d3 * 0.25
+
+    img = _make_png(tmp_path / "card.png", (20, 40, 80))
+    out_mp4 = tmp_path / "clean.mp4"
+    compose.compose(
+        [compose.Still(seg_id="s1", image=img, clips=[(cleaned, len(cl) / sr)], title="T")],
+        [],
+        [],
+        tmp_path,
+        tmp_path / "work",
+        out_mp4,
+        width=640,
+        height=360,
+        normalize_audio=True,
+    )
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate", "-of", "json", str(out_mp4)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    astream = json.loads(probe.stdout)["streams"][0]
+    assert astream["codec_name"] == "aac"
+    assert astream["sample_rate"] == "48000"
+
+    # Verify constant linear gain (0.5s window RMS deltas across speech vary by < 0.4 dB vs input)
+    dec = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(out_mp4), "-ac", "1", "-ar", "24000", "-f", "wav", "pipe:1"])
+    import io
+    with wave.open(io.BytesIO(dec), "rb") as w:
+        dout = array.array("h")
+        dout.frombytes(w.readframes(w.getnframes()))
+    # Compare 0.5s window in speech starting at LEAD=0.5s (sample 12000) vs 0.9s (sample 21600)
+    gains = []
+    for off_cl, off_mp4 in [(int(sr * 0.12), int(sr * (0.5 + 0.12))), (int(sr * 0.62), int(sr * (0.5 + 0.62)))]:
+        r_in = math.sqrt(sum(float(x) * x for x in cl[off_cl:off_cl + 9000]) / 9000)
+        r_out = math.sqrt(sum(float(x) * x for x in dout[off_mp4:off_mp4 + 9000]) / 9000)
+        gains.append(20.0 * math.log10(max(1.0, r_out) / max(1.0, r_in)))
+    assert abs(gains[0] - gains[1]) < 0.4

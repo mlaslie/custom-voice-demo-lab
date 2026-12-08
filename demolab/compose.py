@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import array as _array
 import bisect
+import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import wave
@@ -28,6 +30,7 @@ W, H = 1920, 1080
 FPS = 30
 FF_FPS = 15
 SR = 24000
+OUT_AUDIO_SR = 48000
 GAP_KEEP = 0.9       # a silent stretch keeps this much at 1x ...
 GAP_REST = 0.15      # ... and plays the rest sped up (8 s of silence -> ~2 s)
 GAP_MAX = 3.5        # never longer than this
@@ -231,6 +234,55 @@ def _zoom_crop(img: Image.Image, box: HighlightBox, progress: float, width: int 
 def _wav_len(p: pathlib.Path) -> float:
     with wave.open(str(p)) as w:
         return w.getnframes() / w.getframerate()
+
+
+def _taper_pcm_bytes(data: bytes, sr: int = SR, fade_ms: float = 5.0) -> bytes:
+    """Apply a short raised-cosine taper to start/end of 16-bit mono PCM bytes to prevent splice clicks."""
+    even_len = len(data) - (len(data) % 2)
+    if even_len < 64:
+        return data[:even_len]
+    arr = _array.array("h")
+    arr.frombytes(data[:even_len])
+    fade = min(int(sr * (fade_ms / 1000.0)), len(arr) // 4)
+    if fade > 1 and (arr[0] != 0 or arr[-1] != 0):
+        for k in range(fade):
+            gain = 0.5 * (1.0 - math.cos(math.pi * k / fade))
+            arr[k] = int(round(arr[k] * gain))
+            arr[-1 - k] = int(round(arr[-1 - k] * gain))
+    return arr.tobytes()
+
+
+def _measure_constant_gain_db(
+    narr_wav: pathlib.Path,
+    target_i: float = -16.0,
+    target_tp: float = -1.5,
+) -> float | None:
+    """Measure integrated LUFS/TP and return a constant linear gain in dB (zero dynamic gain pumping)."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-nostats", "-i", str(narr_wav),
+                "-af", f"loudnorm=I={target_i}:TP={target_tp}:LRA=11:print_format=json",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        m = re.search(r"\{\s*\"input_i\"[\s\S]*?\}", proc.stderr or "")
+        if not m:
+            return None
+        stats = json.loads(m.group(0))
+        in_i = float(stats["input_i"])
+        in_tp = float(stats.get("input_tp", -12.0))
+    except Exception:
+        return None
+    if not math.isfinite(in_i) or in_i <= -70.0:
+        return None
+    lufs_gain = target_i - in_i
+    # Cap gain so the loudest transient needs at most 1.5 dB of transparent true-peak limiting
+    tp_cap = (target_tp - in_tp) + 1.5 if math.isfinite(in_tp) else lufs_gain
+    return round(max(-12.0, min(8.0, lufs_gain, tp_cap)), 2)
 
 
 # ---- compose ------------------------------------------------------------------------------------
@@ -605,7 +657,7 @@ def compose(
     pcm = bytearray(int(T * SR + SR) * 2)
     for wav, t in placed:
         with wave.open(str(wav)) as w:
-            data = w.readframes(w.getnframes())
+            data = _taper_pcm_bytes(w.readframes(w.getnframes()), SR)
         off = int(t * SR) * 2
         pcm[off:off + len(data)] = data[:max(0, len(pcm) - off)]
     narr = work / "narration.wav"
@@ -653,11 +705,15 @@ def compose(
         ff_cmd.extend(["-i", str(sub_files[1])])
     ff_cmd.extend(["-vf", f"fps={FPS},scale={width}:{height}:flags=lanczos,format=yuv420p"])
     if normalize_audio and has_audio_signal:
-        ff_cmd.extend(["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"])
+        gain_db = _measure_constant_gain_db(narr)
+        if gain_db is not None and abs(gain_db) >= 0.05:
+            ff_cmd.extend(["-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.841395:attack=5:release=50:level=false"])
+        else:
+            ff_cmd.extend(["-af", "alimiter=limit=0.841395:attack=5:release=50:level=false"])
     if sub_files:
         ff_cmd.extend(["-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0"])
     ff_cmd.extend(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-tune", "stillimage"])
-    ff_cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+    ff_cmd.extend(["-ar", str(OUT_AUDIO_SR), "-c:a", "aac", "-b:a", "192k"])
     if sub_files:
         ff_cmd.extend(["-c:s", "mov_text", "-metadata:s:s:0", "language=eng"])
     ff_cmd.extend(["-movflags", "+faststart", "-t", f"{T:.2f}", str(tmp)])

@@ -1,13 +1,16 @@
 """Render: narration (TTS, cached) -> pure-Pillow title cards -> slides + AGY browser frames -> MP4."""
 from __future__ import annotations
 
+import array
 import concurrent.futures
+import math
 import pathlib
 import re
 import shutil
 import subprocess
 import threading
 import time
+import wave
 from typing import NamedTuple
 
 import httpx
@@ -48,21 +51,111 @@ def speed_for(p: Project) -> float:
         return config.clamp_speed(p.speed or 1.0)
 
 
-def _tempo(raw: pathlib.Path, speed: float) -> pathlib.Path:
-    """The clip at `speed` (time-stretched, pitch kept), cached next to the original."""
-    if abs(speed - 1) < 0.005:
+def _polish_pcm(wav_path: pathlib.Path) -> None:
+    """Remove isolated sub-12ms vocoder pause ticks in dead silence and apply 5ms raised-cosine edge fades."""
+    with wave.open(str(wav_path), "rb") as w:
+        sr = w.getframerate()
+        ch = w.getnchannels()
+        sw = w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if ch != 1 or sw != 2:
+        return
+    arr = array.array("h")
+    arr.frombytes(raw)
+    n = len(arr)
+    if n < 240:
+        return
+
+    # 1. Suppress isolated micro-ticks (<= 12ms, peak <= 2200) surrounded by >= 20ms of dead silence
+    quiet_thresh = 100
+    max_gap = max(12, int(sr * 0.002))      # bridge <= 2ms ringing zero-crossings within one tick
+    max_tick_len = int(sr * 0.012)          # 12ms = 288 samples @ 24kHz
+    guard = int(sr * 0.025)                 # 25ms silence guard on each side
+    pad = max(6, int(sr * 0.0005))
+    i = 0
+    while i < n:
+        if abs(arr[i]) <= quiet_thresh:
+            i += 1
+            continue
+        s = i
+        e = i + 1
+        while e < n:
+            if abs(arr[e]) > quiet_thresh:
+                e += 1
+            else:
+                # look ahead up to max_gap for continuation of a ringing impulse
+                nxt = e + 1
+                while nxt < min(n, e + max_gap) and abs(arr[nxt]) <= quiet_thresh:
+                    nxt += 1
+                if nxt < min(n, e + max_gap) and abs(arr[nxt]) > quiet_thresh:
+                    e = nxt + 1
+                else:
+                    break
+        dur_samples = e - s
+        if dur_samples <= max_tick_len:
+            pk = max(abs(arr[k]) for k in range(s, e))
+            if pk <= 2200:
+                g_lo_s, g_lo_e = max(0, s - guard), max(0, s - pad)
+                g_hi_s, g_hi_e = min(n, e + pad), min(n, e + guard)
+                bands_ok = True
+                has_band = False
+                for bs, be in ((g_lo_s, g_lo_e), (g_hi_s, g_hi_e)):
+                    if be - bs >= int(sr * 0.010):
+                        has_band = True
+                        b_slice = [abs(arr[k]) for k in range(bs, be)]
+                        b_rms = math.sqrt(sum(float(x) * x for x in b_slice) / len(b_slice))
+                        b_slice.sort()
+                        b_p95 = b_slice[int(len(b_slice) * 0.95)]
+                        if b_rms > 50.0 or b_p95 > 95:
+                            bands_ok = False
+                            break
+                if has_band and bands_ok:
+                    z_s, z_e = max(0, s - pad), min(n, e + pad)
+                    for k in range(z_s, z_e):
+                        arr[k] = 0
+        i = e
+
+    # 2. Apply 5ms raised-cosine fade-in & fade-out at clip boundaries
+    fade = min(int(sr * 0.005), n // 4)
+    for k in range(fade):
+        gain = 0.5 * (1.0 - math.cos(math.pi * k / fade))
+        arr[k] = int(round(arr[k] * gain))
+        arr[-1 - k] = int(round(arr[-1 - k] * gain))
+
+    tmp = wav_path.with_suffix(".polish.wav")
+    with wave.open(str(tmp), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(arr.tobytes())
+    tmp.replace(wav_path)
+
+
+def _tempo(raw: pathlib.Path, speed: float, *, clean: bool | None = None) -> pathlib.Path:
+    """Repair raw TTS vocoder micro-clicks, remove dead-pause ticks, and time-stretch to `speed`."""
+    do_clean = (not config.fake_gemini()) if clean is None else bool(clean)
+    need_tempo = abs(speed - 1) >= 0.005
+    if not do_clean and not need_tempo:
         return raw
-    out = raw.with_name(f"{raw.stem}@{speed:.2f}.wav")
+    tag = f"c1-{speed:.2f}" if do_clean else f"{speed:.2f}"
+    out = raw.with_name(f"{raw.stem}@{tag}.wav")
     if not out.exists():
+        filters: list[str] = []
+        if do_clean:
+            filters.append("adeclick=w=55:o=75:t=1.65")
+        if need_tempo:
+            filters.append(f"atempo={speed}")
         tmp = out.with_suffix(".part.wav")
         subprocess.run(
             [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(raw),
-                "-filter:a", f"atempo={speed}", "-ar", str(gemini.SR), "-ac", "1", "-c:a", "pcm_s16le",
+                "-filter:a", ",".join(filters), "-ar", str(gemini.SR), "-ac", "1", "-c:a", "pcm_s16le",
                 str(tmp),
             ],
             check=True,
         )
+        if do_clean:
+            _polish_pcm(tmp)
         tmp.replace(out)
     return out
 

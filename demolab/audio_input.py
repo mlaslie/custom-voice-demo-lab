@@ -365,6 +365,8 @@ def start_capture(device_id: str = "", record: bool = True, max_seconds: float =
         "-hide_banner",
         "-loglevel",
         "error",
+        "-thread_queue_size",
+        "512",
         *_ffmpeg_input_args(chosen_id),
         "-ac",
         "1",
