@@ -27,6 +27,8 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .pronunciation import PronunciationEntry
+
 DEFAULT_HOME = pathlib.Path.home() / ".demolab"
 HOME = pathlib.Path(os.environ.get("DEMOLAB_HOME", DEFAULT_HOME))
 SETTINGS = HOME / "settings.json"
@@ -165,6 +167,7 @@ class Settings(BaseModel):
     audience: str = "slightly or not at all familiar with the product; full but high-level explanations"
     thank_you_subtitle: str = "Thanks for watching."
     default_brand_id: str = ""
+    pronunciations: list[PronunciationEntry] = []
     # Before voice profiles: one voice id and the "gemini_api_key" secret. Migrated on load.
     voice_id: str = Field(default="", exclude=True)
     voice_style: str = Field(default="", exclude=True)

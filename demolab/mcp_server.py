@@ -1332,5 +1332,52 @@ def use_brand_theme(brand_id: str, project_id: str = "") -> dict:
     return client.call("PUT", "/api/settings", json={"default_brand_id": brand_id})
 
 
+@mcp.tool()
+def list_pronunciations() -> dict:
+    """List workspace & per-brand Pronunciation Glossary entries (applied at TTS synthesis time while preserving technical spelling on screen & captions) plus built-in tech presets."""
+    return client.call("GET", "/api/pronunciations")
+
+
+@mcp.tool()
+def save_pronunciations(entries: list[dict]) -> dict:
+    """Replace the workspace Pronunciation Glossary with a list of `{term, spoken, case_sensitive?, brand_id?}` objects (e.g. `{"term": "kubectl", "spoken": "kube control"}`)."""
+    return client.call("PUT", "/api/pronunciations", json={"entries": entries})
+
+
+@mcp.tool()
+def test_pronunciation(text: str, brand_id: str = "", project_id: str = "") -> dict:
+    """Preview how the active Pronunciation Glossary rewrites a sentence before Gemini TTS synthesis, returning `{original, spoken, matches}`."""
+    return client.call(
+        "POST",
+        "/api/pronunciations/test",
+        json={"text": text, "brand_id": brand_id, "project_id": project_id},
+    )
+
+
+@mcp.tool()
+def get_render_distribution_pack(project_id: str, render_index: int = 0) -> dict:
+    """Return the Distribution Pack for a rendered MP4 (`render_index=0` = latest): embedded MP4 chapter markers, copy-ready `chapters.txt` description text, 16:9 branded `thumbnail.png` path, and `.vtt`/`.srt` caption paths."""
+    p = client.call("GET", f"/api/projects/{project_id}")
+    renders = p.get("renders", [])
+    if not renders:
+        raise ValueError(f"Project {project_id} has no rendered videos yet.")
+    idx = 0 if render_index < 0 else render_index
+    if idx >= len(renders):
+        raise ValueError(f"render_index {render_index} out of range (total renders: {len(renders)}).")
+    r = renders[idx]
+    ch = client.call("GET", f"/api/projects/{project_id}/renders/{idx}/chapters")
+    return {
+        "project_id": project_id,
+        "render_index": idx,
+        "mp4_file": r.get("file", ""),
+        "thumbnail_file": r.get("thumbnail_file", ""),
+        "chapters_file": r.get("chapters_file", ""),
+        "subtitles_vtt": r.get("subtitles_vtt", ""),
+        "subtitles_srt": r.get("subtitles_srt", ""),
+        "chapters": ch.get("chapters", []),
+        "description_text": ch.get("text", ""),
+    }
+
+
 def main() -> None:
     mcp.run()

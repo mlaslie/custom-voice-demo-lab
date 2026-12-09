@@ -1,15 +1,19 @@
 import {
   AlertTriangle,
   Captions,
+  Check,
   CheckCircle2,
   ChevronDown,
   Circle,
   Clapperboard,
   CloudUpload,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
+  Image as ImageIcon,
   Languages,
+  ListVideo,
   LogIn,
   Maximize2,
   Palette,
@@ -22,12 +26,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   api,
+  chaptersDownloadUrl,
   effectiveWebAuthStatus,
   isAntigravitySidecarOnly,
   isWebAuthReady,
   qaSheetUrl,
   sendToAntigravity,
   subtitlesUrl,
+  thumbnailUrl,
   videoUrl,
   webAuthAccountLabel,
   type BrandTheme,
@@ -410,6 +416,9 @@ function RenderCard({
   const [refreshingFolders, setRefreshingFolders] = useState(false);
   const [qaOpen, setQaOpen] = useState(r.qa_status !== "passed");
   const [qaBusy, setQaBusy] = useState(false);
+  const [packOpen, setPackOpen] = useState(false);
+  const [copiedChapters, setCopiedChapters] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [sheetLightbox, setSheetLightbox] = useState<{ src: string; title: string } | null>(null);
   const sheetDlgRef = useRef<HTMLDialogElement | null>(null);
   const [cardErr, setCardErr] = useState("");
@@ -592,9 +601,28 @@ function RenderCard({
     }
   };
 
+  const handleCopyChapters = async () => {
+    setCardErr("");
+    try {
+      const data = await api.renderChapters(projectId, i);
+      await navigator.clipboard.writeText(data.text || "");
+      setCopiedChapters(true);
+      window.setTimeout(() => setCopiedChapters(false), 2000);
+    } catch (e) {
+      setCardErr((e as Error).message);
+    }
+  };
+
+  const seekTo = (secs: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.currentTime = Math.max(0, secs);
+    vid.play().catch(() => {});
+  };
+
   return (
     <div className="card overflow-hidden">
-      <video src={videoUrl(projectId, i)} crossOrigin="anonymous" controls preload="metadata" className="aspect-video w-full bg-black">
+      <video ref={videoRef} src={videoUrl(projectId, i)} crossOrigin="anonymous" controls preload="metadata" className="aspect-video w-full bg-black">
         {r.subtitles_vtt && (
           <track
             kind="captions"
@@ -665,6 +693,35 @@ function RenderCard({
               .SRT
             </a>
           )}
+          {(r.chapters_file || (r.chapters && r.chapters.length > 0)) && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={copiedChapters ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+              onClick={handleCopyChapters}
+            >
+              {copiedChapters ? "Copied Chapters" : "Copy Chapters"}
+            </Button>
+          )}
+          {r.thumbnail_file && (
+            <a
+              href={thumbnailUrl(projectId, i, true)}
+              download
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <ImageIcon className="size-3.5" /> Thumbnail
+            </a>
+          )}
+          {((r.chapters && r.chapters.length > 0) || r.thumbnail_file) && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<ListVideo className="size-3.5" />}
+              onClick={() => setPackOpen((v) => !v)}
+            >
+              {packOpen ? "Hide Pack" : `Chapters (${r.chapters?.length || 0})`}
+            </Button>
+          )}
 
           {r.drive_url && (
             <a
@@ -732,6 +789,53 @@ function RenderCard({
             <ChevronDown className={`size-3.5 transition ${qaOpen ? "rotate-180" : ""}`} aria-hidden="true" />
           </button>
         </div>
+
+        {packOpen && ((r.chapters && r.chapters.length > 0) || r.thumbnail_file) && (
+          <div className="grid gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 sm:grid-cols-[1fr_220px] dark:border-zinc-800 dark:bg-zinc-900/40">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">Clickable MP4 Chapters</span>
+                {r.chapters_file && (
+                  <a
+                    href={chaptersDownloadUrl(projectId, i)}
+                    download
+                    className="text-[11px] text-brand-600 underline dark:text-brand-400"
+                  >
+                    Download chapters.txt
+                  </a>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(r.chapters || []).map((ch) => (
+                  <button
+                    key={`${ch.index}-${ch.timestamp}`}
+                    type="button"
+                    onClick={() => seekTo(ch.start)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs hover:border-brand-400 hover:bg-brand-50/40 dark:border-zinc-700 dark:bg-zinc-950 dark:hover:border-brand-500"
+                  >
+                    <code className="font-mono text-[11px] font-semibold text-brand-600 dark:text-brand-400">
+                      {ch.timestamp}
+                    </code>
+                    <span className="text-zinc-800 dark:text-zinc-200">{ch.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            {r.thumbnail_file && (
+              <div className="space-y-1">
+                <span className="text-[11px] font-medium text-zinc-500">16:9 Branded Thumbnail</span>
+                <a href={thumbnailUrl(projectId, i, true)} download className="block overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-700">
+                  <img
+                    src={thumbnailUrl(projectId, i)}
+                    alt={`${projectName} thumbnail`}
+                    className="aspect-video w-full object-cover"
+                    loading="lazy"
+                  />
+                </a>
+              </div>
+            )}
+          </div>
+        )}
 
         {qaOpen && (
           <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">

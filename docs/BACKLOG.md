@@ -58,3 +58,10 @@ Tracked backlog for end-to-end bug fixes, Studio UI parity enhancements, automat
 ## Wave 5 — `v0.13.0` Brand Templates & Watermarks *(Completed)*
 
 - [x] **ENH-10** *(Completed)*: **Custom Brand Themes & Watermarks (Native PowerPoint `.pptx`/`.potx`/`.thmx` & Google Slides)** — Native Microsoft Office importer (`pptx_render.extract_pptx_brand_assets` + `brands.import_from_pptx`, 100% offline with zero Google or Office dependency) and native Google Slides importer (`brands.import_from_gslides` reading Google Slides JSON AST via `gslides` with zero Office dependency), extracting palette, fonts, embedded corner logos, and placeholder-free 16:9 cover/content/closing backdrops, plus Studio Settings & per-project selectors for logo watermarks, card layouts, colors, and lower-third speaker badges.
+
+---
+
+## Wave 6 — `v0.14.0` Pronunciation Glossary & Distribution Pack *(Completed)*
+
+- [x] **ENH-11** *(Completed)*: **Pronunciation Glossary & Acronym Dictionary** — Workspace-level, per-brand, and per-project pronunciation map (`demolab/pronunciation.py`, e.g. `kubectl` → `"kube control"`, `gRPC` → `"gee R P C"`, `ADK` → `"A D K"`) applied automatically at Gemini TTS synthesis time (whole-word, case-aware, non-cascading) while preserving exact technical spelling on slides, terminal output, and `.vtt`/`.srt` captions, with interactive Voice Lab UI management, built-in tech presets, and live spoken preview testing.
+- [x] **ENH-12** *(Completed)*: **Auto-Chapters, Description & Thumbnail Pack** — Embedded clickable MP4 chapter markers (`ffmetadata` + `-map_chapters`) per rendered segment, copy-ready timestamped `<stem>.chapters.txt` description summaries for YouTube/Drive/Slack, and crisp 16:9 branded `<stem>.thumb.png` thumbnails generated on every export with clickable video-seeking chapters, copy, and download controls in Studio's Render tab.

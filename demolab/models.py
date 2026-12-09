@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .pronunciation import PronunciationEntry
+
 
 def new_id(prefix: str = "") -> str:
     return prefix + uuid.uuid4().hex[:10]
@@ -270,6 +272,9 @@ class Render(BaseModel):
     qa_reviewed_at: float = 0
     subtitles_vtt: str = ""
     subtitles_srt: str = ""
+    chapters_file: str = ""
+    thumbnail_file: str = ""
+    chapters: list[dict] = []
 
 
 class Project(BaseModel):
@@ -296,6 +301,7 @@ class Project(BaseModel):
     segments: list[Segment] = []
     slides: list[str] = []     # file names under slides/
     localizations: dict[str, LocalizedScript] = {}  # target language code -> localized script for dubbing
+    pronunciations: list[PronunciationEntry] = []   # optional project-specific pronunciation overrides
     script_approved: bool = False
     has_login: bool = False    # True when web_auth.status in ("authenticated", "not_needed")
     archived: bool = False

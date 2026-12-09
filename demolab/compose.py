@@ -612,6 +612,7 @@ def compose(
     subtitle_title: str = "English",
     normalize_audio: bool = True,
     brand=None,
+    video_title: str = "",
 ) -> float:
     """Returns the rendered MP4 video length in seconds (and populates `timeline_out` if provided)."""
     work.mkdir(parents=True, exist_ok=True)
@@ -1291,12 +1292,20 @@ def compose(
         w.setframerate(SR)
         w.writeframes(bytes(pcm))
 
+    from . import distribution
+
+    chapters = distribution.build_chapters({"visual_spans": visual_spans, "total_seconds": T}, total_seconds=T)
+    chapters_meta: pathlib.Path | None = None
+    if chapters:
+        chapters_meta = distribution.write_ffmetadata(chapters, work / "chapters.ffmeta", title=video_title)
+
     if timeline_out is not None:
         timeline_out["total_seconds"] = round(T, 3)
         timeline_out["width"] = width
         timeline_out["height"] = height
         timeline_out["visual_spans"] = visual_spans
         timeline_out["audio_spans"] = audio_spans
+        timeline_out["chapters"] = chapters
 
     sub_files: tuple[pathlib.Path, pathlib.Path] | None = None
     if subtitle_texts and audio_spans:
@@ -1325,8 +1334,17 @@ def compose(
         "-f", "concat", "-safe", "0", "-i", str(lst),
         "-i", str(narr),
     ]
+    next_in = 2
+    sub_idx: int | None = None
+    meta_idx: int | None = None
     if sub_files:
         ff_cmd.extend(["-i", str(sub_files[1])])
+        sub_idx = next_in
+        next_in += 1
+    if chapters_meta is not None:
+        ff_cmd.extend(["-i", str(chapters_meta)])
+        meta_idx = next_in
+        next_in += 1
     ff_cmd.extend(["-vf", f"fps={FPS},scale={width}:{height}:flags=lanczos,format=yuv420p"])
     if normalize_audio and has_audio_signal:
         gain_db = _measure_constant_gain_db(narr)
@@ -1334,11 +1352,14 @@ def compose(
             ff_cmd.extend(["-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.841395:attack=5:release=50:level=false"])
         else:
             ff_cmd.extend(["-af", "alimiter=limit=0.841395:attack=5:release=50:level=false"])
-    if sub_files:
-        ff_cmd.extend(["-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0"])
+    ff_cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+    if sub_idx is not None:
+        ff_cmd.extend(["-map", f"{sub_idx}:s:0"])
+    if meta_idx is not None:
+        ff_cmd.extend(["-map_metadata", str(meta_idx), "-map_chapters", str(meta_idx)])
     ff_cmd.extend(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-tune", "stillimage"])
     ff_cmd.extend(["-ar", str(OUT_AUDIO_SR), "-c:a", "aac", "-b:a", "192k"])
-    if sub_files:
+    if sub_idx is not None:
         clean_sub_lang = re.sub(r"[^a-z]", "", (subtitle_lang or "eng").lower())[:3] or "eng"
         clean_sub_title = (subtitle_title or "English").strip() or "English"
         ff_cmd.extend(

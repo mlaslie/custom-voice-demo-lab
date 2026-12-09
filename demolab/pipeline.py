@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import brands, config, gemini, localize, qa, sources, store, subtitles
+from . import brands, config, distribution, gemini, localize, pronunciation, qa, sources, store, subtitles
 from .cards import card_key, is_thank_you_segment, render_cards, thank_you_card
 from .compose import StepSequence, Still, TerminalSequence, compose
 from .models import Project, RESOLUTION_DIMS, Render, Resolution, TerminalBlock, normalize_resolution
@@ -244,6 +244,23 @@ def _synth_guarded(
     )
 
 
+def _spoken_text_for(text: str, p: Project | None = None, brand_id: str = "") -> str:
+    st = config.load()
+    eff_brand = brand_id
+    if not eff_brand and p is not None:
+        b = brands.resolve_for_project(p, st)
+        eff_brand = b.id if b else ""
+    elif not eff_brand:
+        eff_brand = st.default_brand_id or ""
+    entries = pronunciation.resolve_entries(
+        st.pronunciations,
+        brand_id=eff_brand,
+        project_entries=p.pronunciations if p is not None else None,
+    )
+    spoken, _ = pronunciation.apply_pronunciations(text, entries)
+    return spoken
+
+
 def narrate(
     p: Project,
     text: str,
@@ -257,9 +274,10 @@ def narrate(
     eff_style = v.style
     if language_name and language_name.lower() != "english":
         eff_style = f"{v.style}; speak naturally in {language_name}" if v.style else f"speak naturally in {language_name}"
-    raw = store.sub(p.id, "audio") / f"{gemini.tts_cache_key(text, v.voice, eff_style, v.model, scope=scope)}.wav"
+    spoken = _spoken_text_for(text, p)
+    raw = store.sub(p.id, "audio") / f"{gemini.tts_cache_key(spoken, v.voice, eff_style, v.model, scope=scope)}.wav"
     _synth_guarded(
-        text,
+        spoken,
         raw,
         voice=v.voice,
         style=eff_style,
@@ -280,8 +298,10 @@ def preview(
     voice: str = "",
     style: str | None = None,
     speed: float | None = None,
+    brand_id: str = "",
 ) -> pathlib.Path:
     """Speak text in a project's voice, a profile, or (while choosing) any voice with a saved credential."""
+    proj = store.get(pid) if pid else None
     if key_id and voice:
         auth = config.auth_for_key(key_id)
         model, speed0 = config.load().tts_model, 1.0
@@ -289,13 +309,14 @@ def preview(
         target: config.AuthTarget | str = auth
         scope = auth.cache_scope()
     else:
-        v = voice_for(store.get(pid) if pid else None, profile_id)
+        v = voice_for(proj, profile_id)
         voice, model, speed0 = v.voice, v.model, v.speed
         style = v.style if style is None else style
         target = v.auth or v.key
         scope = v.auth.cache_scope() if v.auth else ""
-    raw = config.HOME / "previews" / f"{gemini.tts_cache_key(text, voice, style, model, scope=scope)}.wav"
-    _synth_guarded(text, raw, voice=voice, style=style, model=model, key=target)
+    spoken = _spoken_text_for(text, proj, brand_id=brand_id)
+    raw = config.HOME / "previews" / f"{gemini.tts_cache_key(spoken, voice, style, model, scope=scope)}.wav"
+    _synth_guarded(spoken, raw, voice=voice, style=style, model=model, key=target)
     return _tempo(raw, config.clamp_speed(speed0 if speed is None else speed))
 
 
@@ -553,9 +574,36 @@ def render(
         subtitle_lang=lang_spec.iso639_2,
         subtitle_title=lang_spec.name,
         brand=active_brand,
+        video_title=p.name,
     )
     if not keep_build:
         shutil.rmtree(build, ignore_errors=True)
+
+    # 4. Distribution Pack: copy-ready chapters.txt summary + crisp 16:9 branded thumbnail.png
+    chapters_list = timeline.get("chapters") or distribution.build_chapters(timeline, total_seconds=secs)
+    chapters_out = out.with_suffix(".chapters.txt")
+    cites = [r_item.title for r_item in p.research] if p.research else []
+    chapters_out.write_text(
+        distribution.format_description(
+            project_name=p.name,
+            goal=p.goal,
+            chapters=chapters_list,
+            language_name=lang_spec.name,
+            brand_name=active_brand.name if active_brand else "",
+            citations=cites,
+        ),
+        encoding="utf-8",
+    )
+    first_seg = render_segs[0] if render_segs else None
+    thumb_out = out.with_suffix(".thumb.png")
+    distribution.render_thumbnail(
+        title=(first_seg.title if first_seg and first_seg.title else p.name),
+        kicker=(first_seg.kicker if first_seg and first_seg.kicker else (active_brand.name if active_brand else p.name)),
+        subtitle=(first_seg.sub if first_seg and first_seg.sub else p.goal),
+        duration_seconds=secs,
+        brand=active_brand,
+        out_path=thumb_out,
+    )
 
     r = Render(
         file=str(out),
@@ -571,6 +619,9 @@ def render(
         brand_name=active_brand.name if active_brand else "",
         subtitles_vtt=str(vtt_out) if vtt_out.is_file() else "",
         subtitles_srt=str(srt_out) if srt_out.is_file() else "",
+        chapters_file=str(chapters_out) if chapters_out.is_file() else "",
+        thumbnail_file=str(thumb_out) if thumb_out.is_file() else "",
+        chapters=chapters_list,
     )
     store.mutate(pid, lambda q: q.renders.insert(0, r))
     job.say("Running post-render QA & building contact sheets", 0.92)
@@ -586,6 +637,9 @@ def render(
         "language_name": lang_spec.name,
         "brand_id": active_brand.id if active_brand else "",
         "brand_name": active_brand.name if active_brand else "",
+        "chapters_file": str(chapters_out) if chapters_out.is_file() else "",
+        "thumbnail_file": str(thumb_out) if thumb_out.is_file() else "",
+        "chapters": chapters_list,
         "tts_retries": tts_retries,
         "web_capture_mode": p.web_capture_mode,
         "qa_gate_required": True,

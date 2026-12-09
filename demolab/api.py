@@ -23,11 +23,13 @@ from . import (
     cards,
     compose,
     config,
+    distribution,
     gdrive_store,
     gemini,
     jobs,
     localize,
     pipeline,
+    pronunciation,
     qa,
     script,
     sources,
@@ -560,6 +562,7 @@ class PreviewIn(BaseModel):
     voice: str = ""
     style: str | None = None
     speed: float | None = None
+    brand_id: str = ""
 
 
 @app.post("/api/voice/preview")
@@ -567,7 +570,7 @@ def voice_preview(v: PreviewIn):
     text = v.text.strip()[:2000]
     if not text:
         raise ValueError("Nothing to say.")
-    wav = pipeline.preview(text, v.project_id, v.profile_id, v.key_id, v.voice, v.style, v.speed)
+    wav = pipeline.preview(text, v.project_id, v.profile_id, v.key_id, v.voice, v.style, v.speed, brand_id=v.brand_id)
     secs = gemini.wav_seconds(wav)
     return FileResponse(
         wav,
@@ -781,6 +784,7 @@ class ProjectPatch(BaseModel):
     speed: float | None = None
     voice_id: str | None = None
     voice_style: str | None = None
+    pronunciations: list[pronunciation.PronunciationEntry] | None = None
     archived: bool | None = None
 
 
@@ -1538,3 +1542,97 @@ def api_brand_preview(bid: str, role: Literal["intro", "content", "closing"] = "
     buf = io.BytesIO()
     im.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png")
+
+
+# ---- Pronunciation Glossary & Acronym Dictionary (ENH-11) ---------------------------------------
+
+class PronunciationsPutIn(BaseModel):
+    entries: list[pronunciation.PronunciationEntry]
+
+
+class PronunciationTestIn(BaseModel):
+    text: str
+    brand_id: str = ""
+    project_id: str = ""
+    entries: list[pronunciation.PronunciationEntry] | None = None
+
+
+@app.get("/api/pronunciations")
+def api_get_pronunciations():
+    st = config.load()
+    return {
+        "entries": [e.model_dump() for e in st.pronunciations],
+        "presets": pronunciation.TECH_PRESETS,
+    }
+
+
+@app.put("/api/pronunciations")
+def api_put_pronunciations(b: PronunciationsPutIn):
+    clean = [e for e in b.entries if e.term and e.spoken]
+    config.update(pronunciations=clean)
+    return {
+        "entries": [e.model_dump() for e in config.load().pronunciations],
+        "presets": pronunciation.TECH_PRESETS,
+    }
+
+
+@app.post("/api/pronunciations/test")
+def api_test_pronunciations(b: PronunciationTestIn):
+    st = config.load()
+    base_entries = b.entries if b.entries is not None else st.pronunciations
+    proj = store.get(b.project_id) if b.project_id.strip() else None
+    eff_brand = b.brand_id.strip()
+    if not eff_brand and proj is not None:
+        br = brands.resolve_for_project(proj, st)
+        eff_brand = br.id if br else ""
+    elif not eff_brand:
+        eff_brand = st.default_brand_id or ""
+    resolved = pronunciation.resolve_entries(
+        base_entries,
+        brand_id=eff_brand,
+        project_entries=proj.pronunciations if proj is not None else None,
+    )
+    spoken, matches = pronunciation.apply_pronunciations(b.text, resolved)
+    return {"original": b.text, "spoken": spoken, "matches": matches}
+
+
+# ---- Distribution Pack: Chapters, Description & Thumbnail (ENH-12) ------------------------------
+
+@app.get("/api/projects/{pid}/renders/{i}/chapters")
+def api_render_chapters(pid: str, i: int, download: bool = False):
+    p = store.get(pid)
+    r = _get_render(p, i)
+    text = ""
+    ch_path = pathlib.Path(r.chapters_file) if r.chapters_file else None
+    if ch_path is not None and ch_path.is_file():
+        text = ch_path.read_text(encoding="utf-8")
+    else:
+        text = distribution.format_description(
+            project_name=p.name,
+            goal=p.goal,
+            chapters=r.chapters,
+            language_name=r.language_name or "English",
+            brand_name=r.brand_name or "",
+        )
+    if download:
+        fname = ch_path.name if ch_path is not None else f"{pid}-chapters.txt"
+        return Response(
+            content=text,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    return {
+        "chapters": r.chapters,
+        "text": text,
+        "file": r.chapters_file,
+    }
+
+
+@app.get("/api/projects/{pid}/renders/{i}/thumbnail")
+def api_render_thumbnail(pid: str, i: int, download: bool = False):
+    r = _get_render(store.get(pid), i)
+    thumb = pathlib.Path(r.thumbnail_file) if r.thumbnail_file else None
+    if thumb is None or not thumb.is_file():
+        raise HTTPException(404, "Thumbnail not available for this render")
+    headers = {"Content-Disposition": f'attachment; filename="{thumb.name}"'} if download else None
+    return FileResponse(thumb, media_type="image/png", headers=headers)

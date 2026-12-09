@@ -28,6 +28,7 @@ import {
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HalVoiceMeter, type RemoteMicTelemetry } from "../components/HalVoiceMeter";
 import { PacingControl } from "../components/PacingControl";
+import PronunciationGlossary from "../components/PronunciationGlossary";
 import { VerifyStatus } from "../components/VerifyStatus";
 import { SAMPLE, VoicePicker } from "../components/VoicePicker";
 import { playClip, stopClip, VoiceButton } from "../components/hooks";
@@ -1380,6 +1381,8 @@ export default function VoiceLab({
           </>
         )}
       </section>
+
+      <PronunciationGlossary canSpeak={!s.setup_needed} />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

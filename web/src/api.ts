@@ -93,7 +93,7 @@ let mcpReadyPromise: Promise<void> | null = null;
 
 if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
   try {
-    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.13.0" }, {}, { autoResize: true });
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.14.0" }, {}, { autoResize: true });
     app.ontoolinput = (params) => {
       const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
       if (r) routeListeners.forEach((fn) => fn(r));
@@ -382,6 +382,22 @@ export interface Readiness {
   missing_highlights?: { segment_id: string; title: string; phase: string }[];
 }
 
+export interface ChapterItem {
+  index: number;
+  segment_id: string;
+  title: string;
+  start: number;
+  end: number;
+  timestamp: string;
+}
+
+export interface PronunciationEntry {
+  term: string;
+  spoken: string;
+  case_sensitive: boolean;
+  brand_id: string;
+}
+
 export interface Check { segment_id: string; index: number; ok: boolean; error: string; shot: string }
 export interface Render {
   file: string;
@@ -406,6 +422,9 @@ export interface Render {
   qa_reviewed_at?: number;
   subtitles_vtt?: string;
   subtitles_srt?: string;
+  chapters_file?: string;
+  thumbnail_file?: string;
+  chapters?: ChapterItem[];
 }
 
 export interface RenderQaReport {
@@ -932,12 +951,29 @@ export const api = {
     fd.append("file", file);
     return req<BrandTheme>("POST", `/api/brands/${id}/logo`, fd);
   },
+
+  pronunciations: () =>
+    req<{ entries: PronunciationEntry[]; presets: PronunciationEntry[] }>("GET", "/api/pronunciations"),
+  savePronunciations: (entries: PronunciationEntry[]) =>
+    req<{ entries: PronunciationEntry[]; presets: PronunciationEntry[] }>("PUT", "/api/pronunciations", { entries }),
+  testPronunciation: (b: { text: string; brand_id?: string; project_id?: string; entries?: PronunciationEntry[] }) =>
+    req<{ original: string; spoken: string; matches: { term: string; spoken: string }[] }>(
+      "POST",
+      "/api/pronunciations/test",
+      b,
+    ),
+  renderChapters: (id: string, i: number) =>
+    req<{ chapters: ChapterItem[]; text: string; file: string }>("GET", `/api/projects/${id}/renders/${i}/chapters`),
 };
 
 export const brandAssetUrl = (bid: string, asset: string) =>
   withTokenQuery(`/api/brands/${bid}/assets/${encodeURIComponent(asset)}`, true);
 export const brandPreviewUrl = (bid: string, role: "intro" | "content" | "closing" = "intro", v = 0) =>
   withTokenQuery(`/api/brands/${bid}/preview?role=${role}&v=${v}`, true);
+export const chaptersDownloadUrl = (pid: string, i: number) =>
+  withTokenQuery(`/api/projects/${pid}/renders/${i}/chapters?download=1`, true);
+export const thumbnailUrl = (pid: string, i: number, download = false) =>
+  withTokenQuery(`/api/projects/${pid}/renders/${i}/thumbnail${download ? "?download=1" : ""}`, true);
 
 export const slideUrl = (pid: string, n: number) => withTokenQuery(`/api/projects/${pid}/slides/${n}`, true);
 export const frameUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/frames/${encodeURIComponent(name)}`, true);
