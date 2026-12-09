@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "custom-voice-demo-lab",
   "displayName": "Voice Demo Lab",
-  "version": "0.12.0",
-  "description": "Self-contained embedded plugin for Google Antigravity and Claude Desktop App to automate research-grounded 1080p and 4K demo videos from slides or live websites in your custom or standard Gemini 3.8 Flash TTS voice via Google AI Studio or Google Cloud Agent Platform.",
+  "version": "0.14.0",
+  "description": "Self-contained embedded plugin for Google Antigravity and Claude Desktop App to automate research-grounded 1080p and 4K demo videos from slides, live websites, and CLI/terminal walkthroughs with multi-language dubbing, native PowerPoint & Google Slides brand templates, pronunciation glossaries, auto-chapters, and branded thumbnails in your custom or standard Gemini 3.8 Flash TTS voice.",
   "suggestedPrompts": [
     "Create a narrated demo video from the slides we built in this session",
     "Turn this Google Slides deck into a grounded overview video in my custom voice",

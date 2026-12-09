@@ -103,9 +103,24 @@ Voice Demo Lab includes a built-in `.pptx` renderer ([`demolab/pptx_render.py`](
 
 ## Install
 
-### Google Antigravity (Recommended)
+### Rapid Install in Google Antigravity (Recommended — Zero Manual Setup)
+
+Voice Demo Lab ships with a prebuilt Studio UI bundle and pure-Python wheels (no Node.js, LibreOffice, Microsoft Office, or Playwright required). Paste this single prompt into any **Google Antigravity** chat and let Antigravity install prerequisites and the plugin for you:
+
+```text
+Install the Voice Demo Lab plugin from https://github.com/mlaslie/custom-voice-demo-lab.
+Check that `uv` and `ffmpeg` are installed (install any missing tool via Homebrew on macOS or the system package manager on Linux), then run `agy plugin install https://github.com/mlaslie/custom-voice-demo-lab` and verify the install.
+```
+
+Once Antigravity finishes:
+1. Start a **new Antigravity conversation** so the plugin's MCP server, Sidecar pane, skill, and rules load.
+2. On first launch, `scripts/launch.sh` automatically provisions Python 3.12 and an isolated virtualenv (`~/.demolab/venv`) from `uv.lock`.
+3. Open **Voice Demo Studio → Auth** to sign in with Google AI Studio or Google Cloud Agent Platform (credentials stay exclusively in your OS keychain).
+
+### Manual CLI Install (Google Antigravity)
 
 ```bash
+brew install uv ffmpeg   # if not already installed
 agy plugin install https://github.com/mlaslie/custom-voice-demo-lab
 ```
 
