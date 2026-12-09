@@ -240,6 +240,120 @@ def apply_highlight(img: Image.Image, box: HighlightBox) -> Image.Image:
     return Image.alpha_composite(comp, ov).convert("RGB")
 
 
+def _brand_hex_rgb(hx: str, fallback: tuple[int, int, int] = (26, 115, 232)) -> tuple[int, int, int]:
+    raw = (hx or "").strip().lstrip("#")
+    if len(raw) == 6:
+        try:
+            return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+        except ValueError:
+            pass
+    return fallback
+
+
+def apply_brand_overlay(
+    img: Image.Image,
+    brand,
+    *,
+    is_card: bool = False,
+    is_slide: bool = False,
+    is_intro: bool = False,
+) -> Image.Image:
+    """Composite brand corner logo watermark and/or lower-third speaker badge onto a video frame."""
+    if brand is None:
+        return img
+
+    show_wm = bool(getattr(brand, "watermark_enabled", False)) and (
+        (is_card and bool(getattr(brand, "watermark_on_cards", True)))
+        or (is_slide and bool(getattr(brand, "watermark_on_slides", False)))
+        or (not is_card and not is_slide and bool(getattr(brand, "watermark_on_live", True)))
+    )
+    logo_path = brand.asset_path(getattr(brand, "logo_file", "")) if show_wm else None
+    show_wm = bool(show_wm and logo_path is not None)
+
+    speaker_name = (getattr(brand, "speaker_name", "") or "").strip()
+    speaker_title = (getattr(brand, "speaker_title", "") or "").strip()
+    lt_mode = getattr(brand, "lower_third_mode", "intro_only")
+    show_lt = bool(getattr(brand, "lower_third_enabled", False)) and bool(speaker_name) and (
+        is_intro or lt_mode == "all_segments"
+    )
+
+    if not show_wm and not show_lt:
+        return img
+
+    base = img.convert("RGBA")
+    iw, ih = base.size
+    sc = iw / 1920.0
+    s = lambda v: max(1, int(round(v * sc)))
+    margin = s(42)
+
+    wm_pos = getattr(brand, "watermark_position", "bottom-right") or "bottom-right"
+
+    if show_wm and logo_path is not None:
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            scale = float(getattr(brand, "watermark_scale", 0.11) or 0.11)
+            max_w = max(s(48), int(round(iw * scale)))
+            max_h = max(s(36), int(round(ih * min(0.16, scale * 1.15))))
+            logo.thumbnail((max_w, max_h), Image.LANCZOS)
+            opacity = float(getattr(brand, "watermark_opacity", 0.85) or 0.85)
+            if opacity < 0.99:
+                r, g, b, a = logo.split()
+                a = a.point(lambda px: int(round(px * opacity)))
+                logo = Image.merge("RGBA", (r, g, b, a))
+            if wm_pos == "top-left":
+                lx, ly = margin, margin
+            elif wm_pos == "top-right":
+                lx, ly = iw - margin - logo.width, margin
+            elif wm_pos == "bottom-left":
+                lx, ly = margin, ih - margin - logo.height
+            else:
+                lx, ly = iw - margin - logo.width, ih - margin - logo.height
+            base.alpha_composite(logo, (max(0, lx), max(0, ly)))
+        except Exception:
+            pass
+
+    if show_lt:
+        ov = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        f_name = _font(FONTS_B, s(30), text=speaker_name)
+        f_title = _font(FONTS_R, s(21), text=speaker_title) if speaker_title else None
+        nw = int(d.textlength(speaker_name, font=f_name))
+        tw = int(d.textlength(speaker_title, font=f_title)) if (speaker_title and f_title) else 0
+        stripe_w = s(8)
+        pad_x = s(22)
+        pad_y = s(14)
+        bw = min(int(iw * 0.52), stripe_w + pad_x * 2 + max(nw, tw) + s(12))
+        bh = pad_y * 2 + s(34) + (s(28) if speaker_title else 0)
+
+        # Place bottom-left unless watermark occupies bottom-left, in which case place bottom-right
+        if wm_pos == "bottom-left" and show_wm:
+            bx = iw - margin - bw
+        else:
+            bx = margin
+        by = ih - margin - bh
+
+        accent_rgb = _brand_hex_rgb(brand.primary_accent(), (26, 115, 232))
+        d.rounded_rectangle(
+            [bx, by, bx + bw, by + bh],
+            radius=s(14),
+            fill=(15, 23, 42, 224),
+            outline=(255, 255, 255, 42),
+            width=s(2),
+        )
+        d.rounded_rectangle(
+            [bx + s(6), by + s(10), bx + s(6) + stripe_w, by + bh - s(10)],
+            radius=s(4),
+            fill=(*accent_rgb, 255),
+        )
+        tx = bx + s(6) + stripe_w + pad_x - s(6)
+        d.text((tx, by + pad_y - s(2)), speaker_name, font=f_name, fill=(248, 250, 252, 255))
+        if speaker_title and f_title:
+            d.text((tx, by + pad_y + s(34)), speaker_title, font=f_title, fill=(203, 213, 225, 245))
+        base = Image.alpha_composite(base, ov)
+
+    return base.convert("RGB")
+
+
 def _draw_cursor_and_ripple(
     ov: Image.Image,
     x: float,
@@ -497,6 +611,7 @@ def compose(
     subtitle_lang: str = "eng",
     subtitle_title: str = "English",
     normalize_audio: bool = True,
+    brand=None,
 ) -> float:
     """Returns the rendered MP4 video length in seconds (and populates `timeline_out` if provided)."""
     work.mkdir(parents=True, exist_ok=True)
@@ -575,6 +690,8 @@ def compose(
                 im = opened.convert("RGB").resize((width, height), Image.LANCZOS)
         if sf.highlight:
             im = apply_highlight(im, sf.highlight)
+        if brand is not None:
+            im = apply_brand_overlay(im, brand, is_card=False, is_slide=False, is_intro=False)
         nstep += 1
         out_p = work / f"stepbase{nstep:05d}.jpg"
         im.save(out_p, quality=95)
@@ -730,15 +847,40 @@ def compose(
             )
         return last_emitted
 
+    def _stamp_path(
+        src: pathlib.Path,
+        *,
+        is_card: bool = False,
+        is_slide: bool = False,
+        is_intro: bool = False,
+    ) -> pathlib.Path:
+        nonlocal nstep
+        if brand is None:
+            return src
+        im = Image.open(src).convert("RGB").resize((width, height), Image.LANCZOS)
+        stamped = apply_brand_overlay(im, brand, is_card=is_card, is_slide=is_slide, is_intro=is_intro)
+        if stamped is im:
+            return src
+        nstep += 1
+        out_jpg = work / f"brd_{nstep:06d}.jpg"
+        stamped.save(out_jpg, quality=94)
+        return out_jpg
+
     prev_kind, prev_last = None, None
-    for pc in pieces:
+    for piece_idx, pc in enumerate(pieces):
+        is_intro_piece = piece_idx == 0
         if isinstance(pc, Still):
-            first = pc.image
+            first = _stamp_path(
+                pc.image,
+                is_card=(pc.seg_type == "card"),
+                is_slide=(pc.seg_type == "slide"),
+                is_intro=is_intro_piece,
+            )
             if prev_last is not None:
                 crossfade(prev_last, first, XFADE if prev_kind == "rec" else SLIDE_XFADE)
             t0 = T
             if not pc.clips:
-                add(pc.image, STILL_READ)
+                add(first, STILL_READ)
             else:
                 t = T + LEAD
                 for wav, _ in pc.clips:
@@ -755,7 +897,7 @@ def compose(
                         }
                     )
                     t += wlen + 0.6
-                add(pc.image, (t - T) - 0.6 + TAIL)
+                add(first, (t - T) - 0.6 + TAIL)
             visual_spans.append(
                 {
                     "segment_id": pc.seg_id,
@@ -773,7 +915,7 @@ def compose(
                     "duration": round(T - t0, 3),
                 }
             )
-            prev_kind, prev_last = "still", pc.image
+            prev_kind, prev_last = "still", first
             continue
 
         if isinstance(pc, StepSequence):
@@ -909,14 +1051,14 @@ def compose(
                 tb.highlights[0].label.strip() if tb.highlights else ""
             )
 
+            def _term_img(**kw) -> Image.Image:
+                im = terminal.render_terminal_frame(tb, width=width, height=height, title=pc.title, **kw)
+                return apply_brand_overlay(im, brand, is_card=False, is_slide=False, is_intro=is_intro_piece) if brand is not None else im
+
             # Entry frame (pre-typing blank prompt when typing live, else full output)
             nstep += 1
             entry_jpg = work / f"term_{nstep:06d}.jpg"
-            terminal.render_terminal_frame(
-                tb,
-                width=width,
-                height=height,
-                title=pc.title,
+            _term_img(
                 typed_chars=0 if (cmd_str and tb.type_command) else None,
                 show_cursor=bool(cmd_str and tb.type_command),
                 visible_output_lines=0 if (cmd_str and tb.type_command) else None,
@@ -958,11 +1100,7 @@ def compose(
                     chars = int(round(len(cmd_str) * (k + 1) / type_steps))
                     nstep += 1
                     g = work / f"term_{nstep:06d}.jpg"
-                    terminal.render_terminal_frame(
-                        tb,
-                        width=width,
-                        height=height,
-                        title=pc.title,
+                    _term_img(
                         typed_chars=chars,
                         show_cursor=True,
                         visible_output_lines=0,
@@ -981,11 +1119,7 @@ def compose(
                         vis_n = max(1, int(round(len(out_lines) * (k + 1) / stream_steps)))
                         nstep += 1
                         g = work / f"term_{nstep:06d}.jpg"
-                        terminal.render_terminal_frame(
-                            tb,
-                            width=width,
-                            height=height,
-                            title=pc.title,
+                        _term_img(
                             typed_chars=None,
                             show_cursor=False,
                             visible_output_lines=vis_n,
@@ -1002,11 +1136,7 @@ def compose(
                 settled_jpg = work / f"term_{nstep:06d}.jpg"
                 # If no after_clip exists, spotlight highlights right at the end of narration!
                 inline_hl = bool(has_hl and not pc.after_clip)
-                terminal.render_terminal_frame(
-                    tb,
-                    width=width,
-                    height=height,
-                    title=pc.title,
+                _term_img(
                     typed_chars=None,
                     show_cursor=False,
                     visible_output_lines=None,
@@ -1019,11 +1149,7 @@ def compose(
                 inline_hl = bool(has_hl and not pc.after_clip)
                 nstep += 1
                 static_jpg = work / f"term_{nstep:06d}.jpg"
-                terminal.render_terminal_frame(
-                    tb,
-                    width=width,
-                    height=height,
-                    title=pc.title,
+                _term_img(
                     apply_highlights=inline_hl,
                     show_exit_badge=True,
                 ).save(static_jpg, quality=94)
@@ -1059,11 +1185,7 @@ def compose(
             if pc.after_clip:
                 nstep += 1
                 hl_jpg = work / f"term_{nstep:06d}.jpg"
-                terminal.render_terminal_frame(
-                    tb,
-                    width=width,
-                    height=height,
-                    title=pc.title,
+                _term_img(
                     typed_chars=None,
                     show_cursor=False,
                     visible_output_lines=None,

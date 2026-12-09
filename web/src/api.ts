@@ -93,7 +93,7 @@ let mcpReadyPromise: Promise<void> | null = null;
 
 if (typeof window !== "undefined" && window.__DEMOLAB_EMBED__?.mode === "mcp-app") {
   try {
-    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.12.0" }, {}, { autoResize: true });
+    const app = new McpExtApp({ name: "Voice Demo Studio", version: "0.13.0" }, {}, { autoResize: true });
     app.ontoolinput = (params) => {
       const r = routeFromArgsOrResult(params?.arguments as Record<string, unknown> | undefined);
       if (r) routeListeners.forEach((fn) => fn(r));
@@ -393,6 +393,8 @@ export interface Render {
   height?: number;
   language?: string;
   language_name?: string;
+  brand_id?: string;
+  brand_name?: string;
   drive_file_id?: string;
   drive_url?: string;
   drive_folder?: string;
@@ -459,6 +461,7 @@ export interface Project {
   audience: string;
   instructions: string;
   resolution: "" | Resolution;
+  brand_id?: string;
   profile_id: string;
   speed: number;
   voice_id: string;
@@ -616,7 +619,53 @@ export interface Settings {
   default_resolution: Resolution;
   audience: string;
   thank_you_subtitle?: string;
+  default_brand_id?: string;
   fake_gemini: boolean;
+}
+
+export type BrandSourceKind = "manual" | "pptx" | "potx" | "thmx" | "gslides";
+export type CardLayout = "classic" | "left_accent" | "editorial" | "template_backdrop";
+export type WatermarkPosition = "bottom-right" | "top-right" | "bottom-left" | "top-left";
+export type LowerThirdMode = "intro_only" | "all_segments";
+
+export interface BrandTheme {
+  id: string;
+  name: string;
+  source_kind: BrandSourceKind;
+  source_ref: string;
+  bg_color: string;
+  intro_bg_color: string;
+  closing_bg_color: string;
+  text_color: string;
+  intro_text_color: string;
+  closing_text_color: string;
+  sub_color: string;
+  kicker_color: string;
+  footer_color: string;
+  accent_colors: string[];
+  heading_font: string;
+  body_font: string;
+  card_layout: CardLayout;
+  show_top_bar: boolean;
+  show_dots: boolean;
+  logo_file: string;
+  watermark_enabled: boolean;
+  watermark_position: WatermarkPosition;
+  watermark_opacity: number;
+  watermark_scale: number;
+  watermark_on_cards: boolean;
+  watermark_on_slides: boolean;
+  watermark_on_live: boolean;
+  intro_bg_file: string;
+  content_bg_file: string;
+  closing_bg_file: string;
+  backdrop_has_logo: boolean;
+  lower_third_enabled: boolean;
+  speaker_name: string;
+  speaker_title: string;
+  lower_third_mode: LowerThirdMode;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface AudioInputDevice {
@@ -860,7 +909,35 @@ export const api = {
     b: { status: "passed" | "failed" | "pending"; summary?: string; issues?: string[] },
   ) => req<Project>("POST", `/api/projects/${id}/renders/${i}/qa/record`, b),
   gdriveStatus: () => req<GDriveStatus>("GET", "/api/gdrive/status"),
+
+  brands: () => req<{ default_brand_id: string; brands: BrandTheme[] }>("GET", "/api/brands"),
+  createBrand: (b: Partial<BrandTheme> & { name: string; set_as_default?: boolean }) =>
+    req<BrandTheme>("POST", "/api/brands", b),
+  updateBrand: (id: string, b: Partial<BrandTheme>) =>
+    req<BrandTheme>("PATCH", `/api/brands/${id}`, b),
+  deleteBrand: (id: string) => req<{ ok: boolean }>("DELETE", `/api/brands/${id}`),
+  importBrandPptxUpload: (file: File, opts: { name?: string; speaker_name?: string; speaker_title?: string; set_as_default?: boolean } = {}) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (opts.name) fd.append("name", opts.name);
+    if (opts.speaker_name) fd.append("speaker_name", opts.speaker_name);
+    if (opts.speaker_title) fd.append("speaker_title", opts.speaker_title);
+    if (opts.set_as_default) fd.append("set_as_default", "true");
+    return req<BrandTheme>("POST", "/api/brands/import/pptx-upload", fd);
+  },
+  importBrandGslides: (b: { url_or_id: string; name?: string; speaker_name?: string; speaker_title?: string; set_as_default?: boolean }) =>
+    req<BrandTheme>("POST", "/api/brands/import/gslides", b),
+  uploadBrandLogo: (id: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<BrandTheme>("POST", `/api/brands/${id}/logo`, fd);
+  },
 };
+
+export const brandAssetUrl = (bid: string, asset: string) =>
+  withTokenQuery(`/api/brands/${bid}/assets/${encodeURIComponent(asset)}`, true);
+export const brandPreviewUrl = (bid: string, role: "intro" | "content" | "closing" = "intro", v = 0) =>
+  withTokenQuery(`/api/brands/${bid}/preview?role=${role}&v=${v}`, true);
 
 export const slideUrl = (pid: string, n: number) => withTokenQuery(`/api/projects/${pid}/slides/${n}`, true);
 export const frameUrl = (pid: string, name: string) => withTokenQuery(`/api/projects/${pid}/frames/${encodeURIComponent(name)}`, true);

@@ -12,6 +12,7 @@ import {
   Languages,
   LogIn,
   Maximize2,
+  Palette,
   PlugZap,
   RefreshCw,
   ShieldCheck,
@@ -29,6 +30,7 @@ import {
   subtitlesUrl,
   videoUrl,
   webAuthAccountLabel,
+  type BrandTheme,
   type GDriveStatus,
   type LanguageSpec,
   type Readiness,
@@ -61,6 +63,8 @@ function saveDriveFolderId(v: string) {
 export default function RenderTab({ project: p, setProject, refresh, goto }: TabProps) {
   const [s, setS] = useState<Settings | null>(null);
   const [langs, setLangs] = useState<LanguageSpec[]>([]);
+  const [brands, setBrands] = useState<BrandTheme[]>([]);
+  const [defaultBrandId, setDefaultBrandId] = useState<string>("");
   const [targetLang, setTargetLang] = useState<string>(p.language || "en");
   const [translating, setTranslating] = useState(false);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
@@ -73,6 +77,10 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
   const changeResolution = (resolution: "1080p" | "4k") => {
     setErr("");
     api.patchProject(p.id, { resolution }).then(setProject).catch((e) => setErr(e.message));
+  };
+  const changeBrand = (brand_id: string) => {
+    setErr("");
+    api.patchProject(p.id, { brand_id }).then(setProject).catch((e) => setErr(e.message));
   };
   const handleTranslate = async () => {
     if (targetLang === baseLang) return;
@@ -98,6 +106,10 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
   useEffect(() => {
     api.settings().then(setS).catch(() => {});
     api.languages().then(setLangs).catch(() => {});
+    api.brands().then((b) => {
+      setBrands(b.brands || []);
+      setDefaultBrandId(b.default_brand_id || "");
+    }).catch(() => {});
   }, []);
   useEffect(() => {
     api.readiness(p.id).then(setReadiness).catch(() => {});
@@ -297,6 +309,32 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
                   {hasSavedLoc ? "Re-translate" : "Translate"}
                 </Button>
               )}
+            </div>
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="project-brand" className="label inline-flex items-center gap-1.5">
+              <Palette className="size-3.5" aria-hidden="true" /> Brand theme &amp; watermark
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                id="project-brand"
+                className="input !w-auto min-w-52 text-xs sm:text-sm"
+                value={p.brand_id || ""}
+                onChange={(e) => changeBrand(e.target.value)}
+              >
+                <option value="">
+                  Default ({brands.find((b) => b.id === defaultBrandId)?.name || "Google Cloud standard"})
+                </option>
+                <option value="none">None (Google Cloud standard)</option>
+                {brands.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.source_kind})
+                  </option>
+                ))}
+              </select>
+              <Link className="text-xs text-blue-600 underline dark:text-blue-400" to="/settings">
+                Manage brands
+              </Link>
             </div>
           </div>
         </div>

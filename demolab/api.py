@@ -11,7 +11,7 @@ import sys
 import time
 from typing import Literal
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
@@ -19,6 +19,9 @@ from . import (
     __version__,
     agy_browser,
     audio_input,
+    brands,
+    cards,
+    compose,
     config,
     gdrive_store,
     gemini,
@@ -166,6 +169,7 @@ class SettingsIn(BaseModel):
     default_resolution: Resolution | None = None
     audience: str | None = None
     thank_you_subtitle: str | None = None
+    default_brand_id: str | None = None
 
 
 @app.put("/api/settings")
@@ -614,6 +618,7 @@ class ProjectIn(BaseModel):
     audience: str = ""
     instructions: str = ""
     resolution: ProjectResolution = ""
+    brand_id: str = ""
     profile_id: str = ""
     target_account: str = ""
 
@@ -771,6 +776,7 @@ class ProjectPatch(BaseModel):
     instructions: str | None = None
     research_summary: str | None = None
     resolution: ProjectResolution | None = None
+    brand_id: str | None = None
     profile_id: str | None = None
     speed: float | None = None
     voice_id: str | None = None
@@ -1315,3 +1321,220 @@ def set_gdrive_state(b: GDriveStateIn):
         parent_override=b.parent_override,
     )
     return gdrive_store.get_status()
+
+
+# ---- Custom Brand Themes & Watermarks (.pptx / .potx / .thmx & Google Slides) -------------------
+
+class BrandCreateIn(BaseModel):
+    name: str
+    bg_color: str = "#FFFFFF"
+    intro_bg_color: str = ""
+    closing_bg_color: str = ""
+    text_color: str = "#202124"
+    intro_text_color: str = ""
+    closing_text_color: str = ""
+    sub_color: str = "#5F6368"
+    kicker_color: str = "#1A73E8"
+    footer_color: str = "#E8F0FE"
+    accent_colors: list[str] | None = None
+    heading_font: str = ""
+    body_font: str = ""
+    card_layout: brands.CardLayout = "classic"
+    show_top_bar: bool = True
+    show_dots: bool = True
+    watermark_enabled: bool = True
+    watermark_position: brands.WatermarkPosition = "bottom-right"
+    watermark_opacity: float = 0.85
+    watermark_scale: float = 0.11
+    watermark_on_cards: bool = True
+    watermark_on_slides: bool = False
+    watermark_on_live: bool = True
+    lower_third_enabled: bool = False
+    speaker_name: str = ""
+    speaker_title: str = ""
+    lower_third_mode: brands.LowerThirdMode = "intro_only"
+    set_as_default: bool = False
+
+
+class BrandPatchIn(BaseModel):
+    name: str | None = None
+    bg_color: str | None = None
+    intro_bg_color: str | None = None
+    closing_bg_color: str | None = None
+    text_color: str | None = None
+    intro_text_color: str | None = None
+    closing_text_color: str | None = None
+    sub_color: str | None = None
+    kicker_color: str | None = None
+    footer_color: str | None = None
+    accent_colors: list[str] | None = None
+    heading_font: str | None = None
+    body_font: str | None = None
+    card_layout: brands.CardLayout | None = None
+    show_top_bar: bool | None = None
+    show_dots: bool | None = None
+    watermark_enabled: bool | None = None
+    watermark_position: brands.WatermarkPosition | None = None
+    watermark_opacity: float | None = None
+    watermark_scale: float | None = None
+    watermark_on_cards: bool | None = None
+    watermark_on_slides: bool | None = None
+    watermark_on_live: bool | None = None
+    lower_third_enabled: bool | None = None
+    speaker_name: str | None = None
+    speaker_title: str | None = None
+    lower_third_mode: brands.LowerThirdMode | None = None
+
+
+class BrandImportPptxIn(BaseModel):
+    path: str
+    name: str = ""
+    speaker_name: str = ""
+    speaker_title: str = ""
+    set_as_default: bool = False
+
+
+class BrandImportGslidesIn(BaseModel):
+    url_or_id: str
+    name: str = ""
+    ast_json: dict | None = None
+    speaker_name: str = ""
+    speaker_title: str = ""
+    set_as_default: bool = False
+
+
+@app.get("/api/brands")
+def api_list_brands():
+    st = config.load()
+    return {
+        "default_brand_id": st.default_brand_id,
+        "brands": [b.model_dump() for b in brands.list_brands()],
+    }
+
+
+@app.get("/api/brands/{bid}")
+def api_get_brand(bid: str):
+    return brands.get_brand(bid)
+
+
+@app.post("/api/brands")
+def api_create_brand(b: BrandCreateIn):
+    data = b.model_dump(exclude_none=True)
+    set_def = bool(data.pop("set_as_default", False))
+    created = brands.create_brand(**data)
+    if set_def:
+        config.update(default_brand_id=created.id)
+    return created
+
+
+@app.patch("/api/brands/{bid}")
+def api_update_brand(bid: str, b: BrandPatchIn):
+    return brands.update_brand(bid, b.model_dump(exclude_none=True))
+
+
+@app.delete("/api/brands/{bid}")
+def api_delete_brand(bid: str):
+    brands.delete_brand(bid)
+    return {"ok": True}
+
+
+@app.post("/api/brands/import/pptx")
+def api_import_brand_pptx_path(b: BrandImportPptxIn):
+    return brands.import_from_pptx(
+        b.path,
+        name=b.name,
+        speaker_name=b.speaker_name,
+        speaker_title=b.speaker_title,
+        set_as_default=b.set_as_default,
+    )
+
+
+@app.post("/api/brands/import/pptx-upload")
+async def api_import_brand_pptx_upload(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    speaker_name: str = Form(""),
+    speaker_title: str = Form(""),
+    set_as_default: bool = Form(False),
+):
+    import tempfile
+
+    fname = pathlib.Path(file.filename or "template.pptx").name
+    ext = pathlib.Path(fname).suffix.lower()
+    if ext not in (".pptx", ".potx", ".thmx"):
+        raise ValueError("Upload a .pptx, .potx, or .thmx PowerPoint template file.")
+    raw = await file.read()
+    with tempfile.TemporaryDirectory(prefix="demolab-brand-upload-") as td:
+        tmp = pathlib.Path(td) / fname
+        tmp.write_bytes(raw)
+        return brands.import_from_pptx(
+            tmp,
+            name=name or pathlib.Path(fname).stem,
+            speaker_name=speaker_name,
+            speaker_title=speaker_title,
+            set_as_default=set_as_default,
+        )
+
+
+@app.post("/api/brands/import/gslides")
+def api_import_brand_gslides(b: BrandImportGslidesIn):
+    return brands.import_from_gslides(
+        b.url_or_id,
+        name=b.name,
+        ast_json=b.ast_json,
+        speaker_name=b.speaker_name,
+        speaker_title=b.speaker_title,
+        set_as_default=b.set_as_default,
+    )
+
+
+@app.post("/api/brands/{bid}/logo")
+async def api_upload_brand_logo(bid: str, file: UploadFile = File(...)):
+    raw = await file.read()
+    if not raw:
+        raise ValueError("Empty logo file.")
+    return brands.save_brand_logo(bid, raw, filename=file.filename or "logo.png")
+
+
+@app.get("/api/brands/{bid}/assets/{asset}")
+def api_brand_asset(bid: str, asset: str):
+    theme = brands.get_brand(bid)
+    p = theme.asset_path(asset)
+    if p is None:
+        raise HTTPException(404, "Brand asset not found")
+    return FileResponse(p)
+
+
+@app.get("/api/brands/{bid}/preview")
+def api_brand_preview(bid: str, role: Literal["intro", "content", "closing"] = "intro"):
+    import io
+
+    theme = brands.get_brand(bid)
+    sample = {
+        "intro": {
+            "kicker": theme.name.upper(),
+            "title": "Product Walkthrough Demo",
+            "sub": "Branded title card with extracted template layout & typography",
+            "bullets": [],
+        },
+        "content": {
+            "kicker": "KEY HIGHLIGHTS",
+            "title": "Executive Overview",
+            "sub": "",
+            "bullets": [
+                "Extracted brand color palette & font hierarchy",
+                "Corner logo watermark & lower-third speaker badge",
+            ],
+        },
+        "closing": {
+            "kicker": theme.name.upper(),
+            "title": "Thank you",
+            "sub": "Thanks for watching.",
+            "bullets": [],
+        },
+    }[role]
+    im = cards.render_card_image(sample, width=960, height=540, brand=theme, role=role)
+    im = compose.apply_brand_overlay(im, theme, is_card=True, is_slide=False, is_intro=(role == "intro"))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png")

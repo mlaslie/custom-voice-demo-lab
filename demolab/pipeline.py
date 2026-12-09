@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import config, gemini, localize, qa, sources, store, subtitles
+from . import brands, config, gemini, localize, qa, sources, store, subtitles
 from .cards import card_key, is_thank_you_segment, render_cards, thank_you_card
 from .compose import StepSequence, Still, TerminalSequence, compose
 from .models import Project, RESOLUTION_DIMS, Render, Resolution, TerminalBlock, normalize_resolution
@@ -448,15 +448,30 @@ def render(
 
     # 2. title cards (pure Pillow, supersampled) + guaranteed closing Thank You slide
     job.say(f"Rendering {res.upper()} title cards", 0.50)
+    active_brand = brands.resolve_for_project(p, st)
     auto_thank_you = (
         None
         if is_thank_you_segment(render_segs[-1])
         else thank_you_card(p.name, sub=ty_sub, title=ty_title)
     )
-    cards = [s.model_dump(include={"title", "kicker", "sub", "bullets"}) for s in render_segs if s.type == "card"]
+    cards: list[dict] = []
+    seg_card_roles: dict[str, str] = {}
+    for idx, s in enumerate(render_segs):
+        if s.type != "card":
+            continue
+        if idx == 0:
+            role = "intro"
+        elif idx == len(render_segs) - 1 and is_thank_you_segment(s):
+            role = "closing"
+        else:
+            role = "content"
+        seg_card_roles[s.id] = role
+        d = s.model_dump(include={"title", "kicker", "sub", "bullets"})
+        d["role"] = role
+        cards.append(d)
     if auto_thank_you is not None:
         cards.append(auto_thank_you)
-    card_png = render_cards(cards, config.HOME / "cards", width=w, height=h) if cards else {}
+    card_png = render_cards(cards, config.HOME / "cards", width=w, height=h, brand=active_brand) if cards else {}
 
     # 3. compose MP4 from cards, slides, terminal sequences, and captured AGY browser frames
     job.say(f"Composing {res.upper()} ({w}x{h}) video", 0.65)
@@ -469,7 +484,16 @@ def render(
         if s.narration.strip():
             subtitle_texts[(s.id, "narration")] = s.narration.strip()
         if s.type == "card":
-            pieces.append(Still(card_png[card_key(s.model_dump())], clip, seg_id=s.id, seg_type="card", title=s.title))
+            role = seg_card_roles.get(s.id, "content")
+            pieces.append(
+                Still(
+                    card_png[card_key(s.model_dump(), brand=active_brand, role=role)],
+                    clip,
+                    seg_id=s.id,
+                    seg_type="card",
+                    title=s.title,
+                )
+            )
         elif s.type == "slide" and s.slide is not None and s.slide < len(p.slides):
             pieces.append(Still(slides_dir / p.slides[s.slide], clip, seg_id=s.id, seg_type="slide", title=s.title))
         elif s.type == "step":
@@ -499,7 +523,15 @@ def render(
                 )
             )
     if auto_thank_you is not None:
-        pieces.append(Still(card_png[card_key(auto_thank_you)], [], seg_id="auto_thank_you", seg_type="card", title=ty_title))
+        pieces.append(
+            Still(
+                card_png[card_key(auto_thank_you, brand=active_brand, role="closing")],
+                [],
+                seg_id="auto_thank_you",
+                seg_type="card",
+                title=ty_title,
+            )
+        )
     lang_slug = f"-{lang_spec.code}" if lang_spec.code != base_lang.code else ""
     name = f"{_slug(p.name)}{lang_slug}-{res}-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
     out = out_root / name
@@ -520,6 +552,7 @@ def render(
         subtitles_out=(vtt_out, srt_out),
         subtitle_lang=lang_spec.iso639_2,
         subtitle_title=lang_spec.name,
+        brand=active_brand,
     )
     if not keep_build:
         shutil.rmtree(build, ignore_errors=True)
@@ -534,6 +567,8 @@ def render(
         height=h,
         language=lang_spec.code,
         language_name=lang_spec.name,
+        brand_id=active_brand.id if active_brand else "",
+        brand_name=active_brand.name if active_brand else "",
         subtitles_vtt=str(vtt_out) if vtt_out.is_file() else "",
         subtitles_srt=str(srt_out) if srt_out.is_file() else "",
     )
@@ -549,6 +584,8 @@ def render(
         "height": h,
         "language": lang_spec.code,
         "language_name": lang_spec.name,
+        "brand_id": active_brand.id if active_brand else "",
+        "brand_name": active_brand.name if active_brand else "",
         "tts_retries": tts_retries,
         "web_capture_mode": p.web_capture_mode,
         "qa_gate_required": True,

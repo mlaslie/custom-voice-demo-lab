@@ -939,6 +939,7 @@ def update_project(
     instructions: str | None = None,
     research_summary: str | None = None,
     resolution: str | None = None,
+    brand_id: str | None = None,
     voice_style: str | None = None,
     speed: float | None = None,
     archived: bool | None = None,
@@ -958,6 +959,7 @@ def update_project(
             instructions=instructions,
             research_summary=research_summary,
             resolution=resolution,
+            brand_id=brand_id,
             voice_style=voice_style,
             speed=speed,
             archived=archived,
@@ -1254,6 +1256,80 @@ def record_render_drive_upload(
         },
     )
     return _summary(updated)
+
+
+@mcp.tool()
+def list_brand_themes() -> dict:
+    """List all saved Custom Brand Themes (imported from PowerPoint `.pptx`/`.potx`/`.thmx`, Google Slides, or created manually) and the active `default_brand_id`."""
+    return client.call("GET", "/api/brands")
+
+
+@mcp.tool()
+def import_brand_from_pptx(
+    path: str,
+    name: str = "",
+    speaker_name: str = "",
+    speaker_title: str = "",
+    set_as_default: bool = False,
+) -> dict:
+    """Natively import a Custom Brand Theme (palette, fonts, corner logo watermark, and placeholder-free cover/content/closing backdrops)
+    from a local Microsoft PowerPoint `.pptx`, `.potx`, or `.thmx` template file (100% offline, zero Google/Office dependency)."""
+    return client.call(
+        "POST",
+        "/api/brands/import/pptx",
+        json={
+            "path": path,
+            "name": name,
+            "speaker_name": speaker_name,
+            "speaker_title": speaker_title,
+            "set_as_default": set_as_default,
+        },
+    )
+
+
+@mcp.tool()
+def import_brand_from_gslides(
+    url_or_id: str,
+    name: str = "",
+    speaker_name: str = "",
+    speaker_title: str = "",
+    set_as_default: bool = False,
+) -> dict:
+    """Natively import a Custom Brand Theme (palette, fonts, corner logo watermark, and placeholder-free cover/content/closing backdrops)
+    from a Google Slides presentation URL or ID via the `gslides` plugin (zero Microsoft Office dependency)."""
+    return client.call(
+        "POST",
+        "/api/brands/import/gslides",
+        json={
+            "url_or_id": url_or_id,
+            "name": name,
+            "speaker_name": speaker_name,
+            "speaker_title": speaker_title,
+            "set_as_default": set_as_default,
+        },
+    )
+
+
+@mcp.tool()
+def update_brand_theme(
+    brand_id: str,
+    changes_json: str,
+) -> dict:
+    """Update any settings on a saved Brand Theme (colors, `card_layout`, `watermark_enabled`, `watermark_position`,
+    `watermark_opacity`, `watermark_scale`, `lower_third_enabled`, `speaker_name`, `speaker_title`, `lower_third_mode`)."""
+    changes = json.loads(changes_json)
+    if not isinstance(changes, dict):
+        raise ValueError("changes_json must decode to a JSON object.")
+    return client.call("PATCH", f"/api/brands/{brand_id}", json=changes)
+
+
+@mcp.tool()
+def use_brand_theme(brand_id: str, project_id: str = "") -> dict:
+    """Assign a saved Brand Theme (`brand_id='brd_...'`, `''` for default, or `'none'` to disable) globally (when `project_id` is empty) or for a specific project."""
+    if project_id.strip():
+        p = client.call("PATCH", f"/api/projects/{project_id.strip()}", json={"brand_id": brand_id})
+        return _summary(p)
+    return client.call("PUT", "/api/settings", json={"default_brand_id": brand_id})
 
 
 def main() -> None:

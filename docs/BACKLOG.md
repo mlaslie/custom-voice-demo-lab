@@ -55,6 +55,6 @@ Tracked backlog for end-to-end bug fixes, Studio UI parity enhancements, automat
 
 ---
 
-## Wave 5 — `v0.13.0` Brand Templates & Watermarks *(Planned)*
+## Wave 5 — `v0.13.0` Brand Templates & Watermarks *(Completed)*
 
-- [ ] **ENH-10** *(Planned)*: **Custom Brand Themes & Watermarks (from `.pptx` or Google Slides Template)** — Allow users to provide either a local `.pptx` deck or a Google Slides URL/ID as a brand template (automatically extracting primary/accent color palette, heading/body fonts, embedded logo/watermark assets, and intro/section/recap/closing slide master layouts via `python-pptx` / `gslides`), plus manual Studio Settings overrides for logo placement, watermark opacity, color palette, card layouts, and lower-third speaker badges per customer or team.
+- [x] **ENH-10** *(Completed)*: **Custom Brand Themes & Watermarks (Native PowerPoint `.pptx`/`.potx`/`.thmx` & Google Slides)** — Native Microsoft Office importer (`pptx_render.extract_pptx_brand_assets` + `brands.import_from_pptx`, 100% offline with zero Google or Office dependency) and native Google Slides importer (`brands.import_from_gslides` reading Google Slides JSON AST via `gslides` with zero Office dependency), extracting palette, fonts, embedded corner logos, and placeholder-free 16:9 cover/content/closing backdrops, plus Studio Settings & per-project selectors for logo watermarks, card layouts, colors, and lower-third speaker badges.

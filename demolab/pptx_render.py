@@ -2495,3 +2495,324 @@ def pptx_to_pdf(
         return out
     slides[0].save(out, "PDF", resolution=dpi, save_all=True, append_images=slides[1:])
     return out
+
+
+def _render_layout_backdrop_png(
+    pkg: _Package,
+    renderer: _Renderer,
+    *,
+    slide_root: etree._Element | None,
+    layout_root: etree._Element | None,
+    master_root: etree._Element | None,
+    slide_part: str | None,
+    layout_part: str | None,
+    master_part: str | None,
+    theme: _Theme,
+    w_pt: float,
+    h_pt: float,
+    width: int,
+    height: int,
+    font_files: list[str],
+) -> Image.Image:
+    """Render a placeholder-free 16:9 backdrop (background + master/layout non-placeholder chrome)."""
+    r = _Renderer(pkg, tuple(font_files))
+    layers: list[str] = [
+        _render_background(
+            r, slide_root, layout_root, master_root,
+            slide_part, layout_part, master_part, theme, w_pt, h_pt,
+        )
+    ]
+    show_master = True
+    if layout_root is not None and layout_root.get("showMasterSp", "1") == "0":
+        show_master = False
+    if slide_root is not None and slide_root.get("showMasterSp", "1") == "0":
+        show_master = False
+
+    if show_master and master_root is not None and master_part:
+        m_tree = master_root.find(f"{P}cSld/{P}spTree")
+        if m_tree is not None:
+            m_svg = _render_sp_tree_children(r, m_tree, master_part, theme, 1, skip_placeholders=True)
+            if m_svg:
+                layers.append(m_svg)
+    if layout_root is not None and layout_part:
+        l_tree = layout_root.find(f"{P}cSld/{P}spTree")
+        if l_tree is not None:
+            l_svg = _render_sp_tree_children(r, l_tree, layout_part, theme, 1, skip_placeholders=True)
+            if l_svg:
+                layers.append(l_svg)
+    # Also include non-text, non-placeholder decorative shapes from an example slide if the slide overrides chrome
+    if slide_root is not None and slide_part:
+        s_tree = slide_root.find(f"{P}cSld/{P}spTree")
+        if s_tree is not None:
+            for child in s_tree:
+                tag = child.tag
+                if tag == f"{P}sp":
+                    nv = child.find(f"{P}nvSpPr/{P}nvPr/{P}ph")
+                    if nv is not None:
+                        continue
+                    tx = child.find(f"{P}txBody")
+                    has_txt = tx is not None and any((t.text or "").strip() for t in tx.findall(f".//{A}t"))
+                    if has_txt:
+                        continue
+                    # Keep pure decorative geometric bars/accents without text
+                    sp_svg = _render_shape(r, child, slide_part, theme, 1)
+                    if sp_svg:
+                        layers.append(sp_svg)
+
+    defs_block = f"<defs>\n{chr(10).join(r.defs)}\n</defs>" if r.defs else ""
+    svg_doc = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'viewBox="0 0 {w_pt:.3f} {h_pt:.3f}" width="{w_pt:.3f}" height="{h_pt:.3f}">\n'
+        f"{defs_block}\n"
+        f"{chr(10).join(layers)}\n"
+        f"</svg>"
+    )
+    scale = min(width / max(w_pt, 1.0), height / max(h_pt, 1.0))
+    target_w = max(1, int(round(w_pt * scale)))
+    target_h = max(1, int(round(h_pt * scale)))
+    png_bytes = resvg_py.svg_to_bytes(
+        svg_string=svg_doc,
+        width=target_w,
+        height=target_h,
+        background="#ffffff",
+        font_files=font_files or None,
+        skip_system_fonts=False,
+    )
+    return _letterbox_rgb(Image.open(io.BytesIO(png_bytes)), width, height)
+
+
+def _extract_logo_from_parts(
+    pkg: _Package,
+    parts: list[tuple[str, etree._Element]],
+    w_pt: float,
+    h_pt: float,
+) -> tuple[bytes | None, str, bool]:
+    """Find the best embedded brand logo image across master/layout/slide XML parts and return (png_bytes, corner, in_master_or_layout)."""
+    slide_area = max(1.0, w_pt * h_pt)
+    best: tuple[float, bytes, str, bool] | None = None
+    seen_targets: set[str] = set()
+
+    for priority_idx, (part_path, root) in enumerate(parts):
+        sp_tree = root.find(f"{P}cSld/{P}spTree")
+        if sp_tree is None:
+            continue
+        for pic in sp_tree.findall(f".//{P}pic"):
+            blip = pic.find(f"{P}blipFill/{A}blip")
+            if blip is None:
+                continue
+            # Prefer embedded SVG extension if present, else raster embed
+            rid = None
+            svg_ext = blip.find(f".//{ASVG}svgBlip")
+            if svg_ext is not None:
+                rid = svg_ext.get(f"{R}embed")
+            if not rid:
+                rid = blip.get(f"{R}embed")
+            target = pkg.rel_target(part_path, rid)
+            if not target or not pkg.exists(target) or target in seen_targets:
+                continue
+            xfrm = _parse_xfrm(pic.find(f"{P}spPr/{A}xfrm"))
+            area_frac = (xfrm.w * xfrm.h) / slide_area if (xfrm.w > 0 and xfrm.h > 0) else 0.05
+            # Skip full-bleed background photos (> 38% of slide area) and microscopic 1px spacers
+            if area_frac > 0.38 or area_frac < 0.0005:
+                continue
+
+            raw = pkg.read_bytes(target)
+            png_bytes: bytes | None = None
+            if target.lower().endswith(".svg"):
+                try:
+                    png_bytes = resvg_py.svg_to_bytes(svg_string=raw.decode("utf-8", errors="ignore"), width=512)
+                except Exception:
+                    png_bytes = None
+            else:
+                try:
+                    im = Image.open(io.BytesIO(raw)).convert("RGBA")
+                    buf = io.BytesIO()
+                    im.save(buf, format="PNG")
+                    png_bytes = buf.getvalue()
+                except Exception:
+                    png_bytes = None
+            if not png_bytes:
+                continue
+            seen_targets.add(target)
+
+            cx = (xfrm.x + xfrm.w / 2.0) / max(w_pt, 1.0)
+            cy = (xfrm.y + xfrm.h / 2.0) / max(h_pt, 1.0)
+            vert = "top" if cy < 0.5 else "bottom"
+            horiz = "left" if cx < 0.5 else "right"
+            corner = f"{vert}-{horiz}"
+
+            # Score: master/layout parts beat slide parts; transparent PNG/SVG near a corner gets a bonus
+            score = max(0.0, 20.0 - priority_idx * 2.0)
+            if target.lower().endswith((".png", ".svg")):
+                score += 6.0
+            if cx < 0.3 or cx > 0.7:
+                score += 3.0
+            if cy < 0.25 or cy > 0.75:
+                score += 3.0
+            if 0.003 <= area_frac <= 0.14:
+                score += 4.0
+
+            in_master_layout = ("slideMasters/" in part_path) or ("slideLayouts/" in part_path)
+            if best is None or score > best[0]:
+                best = (score, png_bytes, corner, in_master_layout)
+
+    if best is None:
+        return None, "bottom-right", False
+    return best[1], best[2], best[3]
+
+
+def extract_pptx_brand_assets(
+    pptx_path: str | pathlib.Path,
+    width: int = 1920,
+    height: int = 1080,
+) -> dict[str, Any]:
+    """Extract theme colors, fonts, embedded logo PNG, and clean layout backdrops from `.pptx`, `.potx`, or `.thmx`."""
+    path = pathlib.Path(pptx_path)
+    pkg = _Package(path)
+    try:
+        names = pkg._zf.namelist()
+        pres = pkg.read_xml("ppt/presentation.xml")
+        sld_sz = pres.find(f"{P}sldSz") if pres is not None else None
+        w_pt = _emu_to_pt(sld_sz.get("cx") if sld_sz is not None else DEFAULT_SLIDE_CX, 720.0)
+        h_pt = _emu_to_pt(sld_sz.get("cy") if sld_sz is not None else DEFAULT_SLIDE_CY, 405.0)
+
+        # Locate slide master & theme (works for .pptx, .potx, and standalone .thmx)
+        master_part: str | None = None
+        if pres is not None:
+            master_part = pkg.first_rel_by_type_suffix("ppt/presentation.xml", "slideMaster")
+        if not master_part:
+            masters = sorted(n for n in names if re.match(r"^ppt/slideMasters/slideMaster\d+\.xml$", n))
+            master_part = masters[0] if masters else None
+        master_root = pkg.read_xml(master_part) if master_part else None
+
+        theme_part: str | None = None
+        if master_part:
+            theme_part = pkg.first_rel_by_type_suffix(master_part, "theme")
+        if not theme_part and pres is not None:
+            theme_part = pkg.first_rel_by_type_suffix("ppt/presentation.xml", "theme")
+        if not theme_part:
+            for cand in ("ppt/theme/theme1.xml", "theme/theme/theme1.xml"):
+                if pkg.exists(cand):
+                    theme_part = cand
+                    break
+        if not theme_part:
+            t_cands = sorted(n for n in names if n.endswith(".xml") and "/theme/" in n)
+            theme_part = t_cands[0] if t_cands else None
+        theme_root = pkg.read_xml(theme_part) if theme_part else None
+        theme = _Theme(theme_root, _extract_clr_map(master_root))
+
+        colors_hex = {k: _rgb_to_hex(rgb) for k, rgb in theme.colors.items()}
+        major_font = theme.major_font
+        minor_font = theme.minor_font
+
+        # Collect slide layouts & example slides
+        layout_parts: list[tuple[str, str, str, etree._Element]] = []
+        for n in sorted(n for n in names if re.match(r"^ppt/slideLayouts/slideLayout\d+\.xml$", n)):
+            lr = pkg.read_xml(n)
+            if lr is None:
+                continue
+            ltype = (lr.get("type") or "").strip().lower()
+            csld = lr.find(f"{P}cSld")
+            lname = ((csld.get("name") if csld is not None else "") or "").strip().lower()
+            layout_parts.append((n, ltype, lname, lr))
+
+        slide_parts: list[tuple[str, etree._Element]] = []
+        if pres is not None:
+            sld_ids = pres.findall(f"{P}sldIdLst/{P}sldId")
+            for sid in sld_ids:
+                sp = pkg.rel_target("ppt/presentation.xml", sid.get(f"{R}id"))
+                if sp and pkg.exists(sp):
+                    sr = pkg.read_xml(sp)
+                    if sr is not None:
+                        slide_parts.append((sp, sr))
+
+        # Pick intro, content, and closing layout+slide pairs
+        def _find_layout(types: tuple[str, ...], keywords: tuple[str, ...]) -> tuple[str, etree._Element] | None:
+            for lp, lt, ln, lr in layout_parts:
+                if lt in types or any(kw in ln for kw in keywords):
+                    return lp, lr
+            return None
+
+        intro_layout = _find_layout(("title", "ctrtitle"), ("title slide", "cover", "hero", "intro"))
+        content_layout = _find_layout(("obj", "tx", "titleonly", "twoobj"), ("title and content", "content", "bullet", "body"))
+        closing_layout = _find_layout(("sechead",), ("closing", "thank", "end", "outro", "section"))
+
+        if intro_layout is None and layout_parts:
+            intro_layout = (layout_parts[0][0], layout_parts[0][3])
+        if content_layout is None and len(layout_parts) > 1:
+            content_layout = (layout_parts[1][0], layout_parts[1][3])
+        elif content_layout is None:
+            content_layout = intro_layout
+
+        # Map example slides if present (Slide 0 = cover, middle = content, last = closing)
+        intro_slide = slide_parts[0] if slide_parts else None
+        content_slide = slide_parts[1] if len(slide_parts) >= 2 else (slide_parts[0] if slide_parts else None)
+        closing_slide = slide_parts[-1] if len(slide_parts) >= 3 else None
+
+        # Extract embedded logo image (prefer master -> layouts -> slides)
+        logo_search_parts: list[tuple[str, etree._Element]] = []
+        if master_part and master_root is not None:
+            logo_search_parts.append((master_part, master_root))
+        for lp, _lt, _ln, lr in layout_parts[:6]:
+            logo_search_parts.append((lp, lr))
+        for sp, sr in slide_parts[:4]:
+            logo_search_parts.append((sp, sr))
+        logo_png, logo_corner, logo_in_master = _extract_logo_from_parts(pkg, logo_search_parts, w_pt, h_pt)
+
+        # Render clean placeholder-free 16:9 backdrops for intro, content, closing
+        backdrops: dict[str, Image.Image] = {}
+        if master_root is not None or layout_parts or slide_parts:
+            with tempfile.TemporaryDirectory(prefix="demolab-brand-fonts-") as fdir:
+                font_files = pkg.extract_embedded_fonts(pathlib.Path(fdir))
+                renderer = _Renderer(pkg, tuple(font_files))
+
+                def _render_role(
+                    role: str,
+                    layout_pair: tuple[str, etree._Element] | None,
+                    slide_pair: tuple[str, etree._Element] | None,
+                ) -> None:
+                    sp_p, sp_r = slide_pair if slide_pair else (None, None)
+                    lp_p, lp_r = layout_pair if layout_pair else (None, None)
+                    if sp_p and lp_p is None:
+                        lp_p = pkg.first_rel_by_type_suffix(sp_p, "slideLayout")
+                        lp_r = pkg.read_xml(lp_p) if lp_p else None
+                    mp_p = pkg.first_rel_by_type_suffix(lp_p, "slideMaster") if lp_p else master_part
+                    mp_r = pkg.read_xml(mp_p) if mp_p else master_root
+                    th = theme.with_clr_map(_extract_clr_map(lp_r)).with_clr_map(_extract_clr_map(sp_r))
+                    backdrops[role] = _render_layout_backdrop_png(
+                        pkg,
+                        renderer,
+                        slide_root=sp_r,
+                        layout_root=lp_r,
+                        master_root=mp_r,
+                        slide_part=sp_p,
+                        layout_part=lp_p,
+                        master_part=mp_p,
+                        theme=th,
+                        w_pt=w_pt,
+                        h_pt=h_pt,
+                        width=width,
+                        height=height,
+                        font_files=font_files,
+                    )
+
+                _render_role("intro", intro_layout, intro_slide)
+                _render_role("content", content_layout, content_slide)
+                if closing_layout or closing_slide:
+                    _render_role("closing", closing_layout or intro_layout, closing_slide)
+                else:
+                    backdrops["closing"] = backdrops["intro"]
+
+        return {
+            "colors": colors_hex,
+            "major_font": major_font,
+            "minor_font": minor_font,
+            "logo_png": logo_png,
+            "logo_corner": logo_corner,
+            "logo_in_master": logo_in_master,
+            "backdrops": backdrops,
+            "layout_count": len(layout_parts),
+            "slide_count": len(slide_parts),
+        }
+    finally:
+        pkg.close()

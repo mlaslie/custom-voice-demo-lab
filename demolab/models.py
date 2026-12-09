@@ -256,6 +256,8 @@ class Render(BaseModel):
     height: int = 1080
     language: str = "en"
     language_name: str = "English"
+    brand_id: str = ""
+    brand_name: str = ""
     drive_file_id: str = ""
     drive_url: str = ""
     drive_folder: str = ""
@@ -282,6 +284,7 @@ class Project(BaseModel):
     audience: str = ""         # who will watch; empty = the default audience in settings
     instructions: str = ""     # tone, length, things to stress or skip
     resolution: ProjectResolution = ""  # "" = use Settings.default_resolution
+    brand_id: str = ""         # "" = use Settings.default_brand_id; "none" = disable brand override; "brd_..." = specific brand
     profile_id: str = ""       # voice profile for this project; empty = the active profile
     voice_id: str = ""         # overrides the profile's voice when set
     voice_style: str = ""      # overrides the profile's style when set
