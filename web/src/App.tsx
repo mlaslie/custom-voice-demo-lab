@@ -1,4 +1,4 @@
-import { AudioLines, FolderKanban, KeyRound, Mic, Settings as SettingsIcon } from "lucide-react";
+import { AudioLines, FolderKanban, KeyRound, Mic, Palette, Settings as SettingsIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api, hostDisplayName, inAntigravitySidecar, onEmbeddedRouteChange, type Settings } from "./api";
@@ -6,13 +6,15 @@ import Auth from "./pages/Auth";
 import ProjectPage from "./pages/Project";
 import Projects from "./pages/Projects";
 import SettingsPage from "./pages/Settings";
+import TemplatesPage from "./pages/Templates";
 import VoiceLab from "./pages/VoiceLab";
 
-type TopTabKey = "projects" | "voice-lab" | "auth" | "settings";
+type TopTabKey = "projects" | "voice-lab" | "templates" | "auth" | "settings";
 
 const TOP_TABS: { key: TopTabKey; label: string; path: string; icon: typeof FolderKanban }[] = [
   { key: "projects", label: "Projects", path: "/", icon: FolderKanban },
   { key: "voice-lab", label: "Voice Lab", path: "/voice-lab", icon: Mic },
+  { key: "templates", label: "Templates", path: "/templates", icon: Palette },
   { key: "auth", label: "Auth", path: "/auth", icon: KeyRound },
   { key: "settings", label: "Settings", path: "/settings", icon: SettingsIcon },
 ];
@@ -86,11 +88,13 @@ export default function App() {
   const activeTab: TopTabKey =
     loc.pathname.startsWith("/voice-lab")
       ? "voice-lab"
-      : loc.pathname.startsWith("/auth")
-        ? "auth"
-        : loc.pathname.startsWith("/settings")
-          ? "settings"
-          : "projects";
+      : loc.pathname.startsWith("/templates")
+        ? "templates"
+        : loc.pathname.startsWith("/auth")
+          ? "auth"
+          : loc.pathname.startsWith("/settings")
+            ? "settings"
+            : "projects";
 
   return (
     <div className="flex min-h-screen flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -152,6 +156,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Projects settings={settings} />} />
           <Route path="/voice-lab" element={<VoiceLab settings={settings} onChange={setSettings} />} />
+          <Route path="/templates" element={<TemplatesPage onChange={setSettings} />} />
           <Route path="/auth" element={<Auth settings={settings} onChange={setSettings} />} />
           <Route path="/settings" element={<SettingsPage onChange={setSettings} />} />
           <Route

@@ -332,8 +332,8 @@ export default function RenderTab({ project: p, setProject, refresh, goto }: Tab
                   </option>
                 ))}
               </select>
-              <Link className="text-xs text-blue-600 underline dark:text-blue-400" to="/settings">
-                Manage brands
+              <Link className="text-xs text-blue-600 underline dark:text-blue-400" to="/templates">
+                Manage templates
               </Link>
             </div>
           </div>

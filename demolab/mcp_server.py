@@ -197,7 +197,7 @@ def _job(j: dict) -> dict:
 
 def _studio_route(project_id: str = "", page: str = "") -> str:
     clean_page = page.strip().strip("/")
-    if clean_page in ("setup", "auth", "voice-lab", "settings"):
+    if clean_page in ("setup", "auth", "voice-lab", "templates", "settings"):
         return f"/{clean_page}"
     if project_id.strip():
         return f"/projects/{project_id.strip()}"

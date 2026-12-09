@@ -81,7 +81,7 @@ function routeFromArgsOrResult(obj: Record<string, unknown> | undefined | null):
   if (typeof obj.route === "string" && obj.route.trim()) return obj.route.trim();
   const page = typeof obj.page === "string" ? obj.page.trim() : "";
   const pid = typeof obj.project_id === "string" ? obj.project_id.trim() : "";
-  if (page === "setup" || page === "auth" || page === "voice-lab" || page === "settings") {
+  if (page === "setup" || page === "auth" || page === "voice-lab" || page === "templates" || page === "settings") {
     return `/${page}`;
   }
   if (pid) return `/projects/${pid}`;
